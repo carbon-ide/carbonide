@@ -171,7 +171,7 @@ describe('what a page reads', () => {
       ['reads getRide', 'reads getBike']
     ],
     ['a list that is kept and joined by concat without waiting', ['const days = params.dates.map(formatDate)', 'const all = [params.first].concat(days)'], []],
-    ['a list that is spread without waiting',['const all = [...params.dates.map(formatDate)]'], []],
+    ['a list that is spread without waiting', ['const all = [...params.dates.map(formatDate)]'], []],
     ['a list that is filtered without its entries', ['const load = async () => params.dates.map(formatDate).filter(Boolean)', 'const all = await load()'], []],
     ['a list that queryFn gives back',["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map((ride) => formatDate(ride)) } })"], []],
     ['a list by name that queryFn gives back', ["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map(formatDate) } })"], []],
@@ -193,6 +193,9 @@ describe('what a page reads', () => {
     ['groupBy by name', ['const days = groupBy(params.dates, formatDate)'], []],
     ['groupBy in a function', ['const days = byDay(params.dates)'], []],
     ['a list in a constant', ['const days = params.dates.map(formatDate)', "const rides = await supabase.from('rides').select().in('day', days)"], []],
+    ['a list that a function gives', ["const rides = await supabase.from('rides').select().in('day', labels(params.dates))"], []],
+    ['a list that is spread', ["const rides = await supabase.from('rides').select().in('day', [params.today, ...params.dates.map(formatDate)])"], []],
+    ['a list that is spread next to a function', ['const rides = await retry([getRides, ...params.dates.map(formatDate)])'], ['reads getRides', 'reads formatDate']],
     ['a list in a constant of a function', ['const rides = await ridesOn(params.dates)'], ['reads ridesOn']],
     ['a list in a constant that only logs in a function', ['const rides = await logDays(params.dates)'], []],
     ['a call that the page waits for', ['const rides = await retry(() => getRides())'], ['reads getRides']],
@@ -206,11 +209,12 @@ describe('what a page reads', () => {
         "import { formatDate } from './rides'",
         "import { supabase } from './supabase'",
         'export const byDay = (dates) => groupBy(dates, formatDate)',
+        'export const labels = (dates) => dates.map(formatDate)',
         "export async function ridesOn(dates) { const days = dates.map(formatDate); return supabase.from('rides').select().in('day', days) }",
         'export function logDays(dates) { const days = dates.map(formatDate); console.log(days) }'
       ]
     }
-    const top = [...RIDES_TOP, "import { supabase } from '@/lib/supabase'", "import { byDay, logDays, ridesOn } from '@/lib/days'","import { groupBy, uniq } from 'lodash'", "import retry from 'p-retry'", "import useSWR from 'swr'"]
+    const top = [...RIDES_TOP, "import { supabase } from '@/lib/supabase'", "import { byDay, labels, logDays, ridesOn } from '@/lib/days'","import { groupBy, uniq } from 'lodash'", "import retry from 'p-retry'", "import useSWR from 'swr'"]
     expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
@@ -405,13 +409,15 @@ describe('what a page does', () => {
     ['a state update', 'setRides((rides) => sortRides(rides))', []],
     ['a list in a constant', 'const days = params.dates.map(formatDate); console.log(days)', []],
     ['a list that is joined', "await navigator.clipboard.writeText(params.dates.map(formatDate).join(', '))", []],
+    ['a list that useMemo keeps', "await navigator.clipboard.writeText(days.join(', '))", []],
     ['a transition', 'startTransition(() => removeRide(1))', ['does removeRide']],
     ['a timer', 'const timer = setTimeout(() => removeRide(1), 100)', ['does removeRide']],
     ['a form', 'form.handleSubmit(removeRide)(event)', ['does removeRide']]
   ])('depends on what runs a function after a click: %s', (_, code, parts) => {
     const files = { 'lib/sort.ts': ["import { orderBy } from 'lodash'", "export const sortRides = (rides) => orderBy(rides, 'date')"] }
     const top = [...RIDES_TOP, "import { sortRides } from '@/lib/sort'", "import { startTransition } from 'react'", "import { useForm } from 'react-hook-form'"]
-    const body = ['const [rides, setRides] = useState([])', 'const form = useForm()', `return <button onClick={async (event) => { ${code} }}>Go</button>`]
+    const state = ['const [rides, setRides] = useState([])', 'const form = useForm()', 'const days = useMemo(() => params.dates.map(formatDate), [])']
+    const body = [...state, `return <button onClick={async (event) => { ${code} }}>Go</button>`]
     expect(read(body, { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 

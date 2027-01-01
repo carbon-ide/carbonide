@@ -382,7 +382,8 @@ export function createOutside(
 
   /**
    * Whether a value comes from a list that is already made, so nothing runs the callback of the list again. It can be
-   * `days`, `days[0]` or `days.join(', ')` of `const days = dates.map(formatDate)`.
+   * `days`, `days[0]` or `days.join(', ')` of `const days = dates.map(formatDate)`, also when the list comes from `useMemo`, a
+   * function of the project or a spread.
    */
   function isMade(expression: ts.Expression, env: Env, steps = 0): boolean {
     const node = unwrap(expression)
@@ -396,11 +397,40 @@ export function createOutside(
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       return isMade(node.expression, env, steps + 1)
     }
+    if (ts.isArrayLiteralExpression(node)) {
+      // Every function in it has to come from a list that is spread.
+      return (
+        node.elements.some(ts.isSpreadElement) &&
+        node.elements.every((item) =>
+          ts.isSpreadElement(item)
+            ? isMade(item.expression, env, steps + 1) || functionsIn(reader.evaluate(item.expression, env)).length === 0
+            : functionsIn(reader.evaluate(item, env)).length === 0
+        )
+      )
+    }
     if (!ts.isCallExpression(node)) {
       return false
     }
     const callee = unwrap(node.expression)
-    return isListCall(callee) || (ts.isPropertyAccessExpression(callee) && isMade(callee.expression, env, steps + 1))
+    if (isListCall(callee) || (ts.isPropertyAccessExpression(callee) && isMade(callee.expression, env, steps + 1))) {
+      return true
+    }
+    const [first] = node.arguments
+    const isMemo = optionsOf(reader.evaluate(callee, env)).some((option) => option.is === 'package' && option.name === 'react#useMemo')
+    const makers = !isMemo
+      ? calledBy(callee, env, false)
+      : first
+        ? optionsOf(reader.evaluate(first, env)).flatMap((option) => (option.is === 'function' ? [option] : []))
+        : []
+    const args = isMemo ? [] : reader.argumentsOf(node, env)
+    return (
+      makers.length > 0 &&
+      makers.every((fn) => {
+        const results = fn.node.body ? resultsIn(fn.node.body) : []
+        const inner = reader.callOf(fn, args)
+        return results.length > 0 && results.every((result) => isMade(result, inner, steps + 1))
+      })
+    )
   }
 
   /** `setRides` of `const [rides, setRides] = useState([])`, also when it comes from a prop or a context. */
@@ -504,6 +534,24 @@ export function createOutside(
   }
 
   return { directOf, calledBy, reachOf, waitOfHanded, isMade }
+}
+
+/** What a function can give back. */
+export function resultsIn(body: ts.ConciseBody): ts.Expression[] {
+  if (!ts.isBlock(body)) {
+    return [body]
+  }
+  const found: ts.Expression[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isReturnStatement(node) && node.expression) {
+      found.push(node.expression)
+    } else if (!ts.isExpression(node) && !ts.isFunctionLike(node) && !ts.isClassLike(node)) {
+      // No `return` stands in an expression, and a long sum is nested too deep to go into it.
+      ts.forEachChild(node, visit)
+    }
+  }
+  visit(body)
+  return found
 }
 
 /** The call that runs what a call gets. `unstable_cache(load)()` and `handleSubmit(save)(event)` do that with the outer call. */

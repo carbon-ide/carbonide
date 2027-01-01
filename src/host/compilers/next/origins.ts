@@ -1,7 +1,7 @@
 import * as ts from 'typescript'
 import { unwrap } from '../../graph/uses'
 import { optionsOf, type Env, type FunctionValue, type Reader } from '../../graph/values'
-import { isChoice, waitFrom, waitOf, type Waiting } from './outside'
+import { isChoice, resultsIn, waitFrom, waitOf, type Waiting } from './outside'
 
 /** The functions that a value comes from. `props` tells it for each entry, when they come from different ones. */
 export type Origin = { from: ReadonlySet<string>; props: ReadonlyMap<string, Origin> | null }
@@ -249,22 +249,4 @@ export function createOrigins(
   }
 
   return { originOf, inCall }
-}
-
-/** What a function can give back. */
-function resultsIn(body: ts.ConciseBody): ts.Expression[] {
-  if (!ts.isBlock(body)) {
-    return [body]
-  }
-  const found: ts.Expression[] = []
-  const visit = (node: ts.Node): void => {
-    if (ts.isReturnStatement(node) && node.expression) {
-      found.push(node.expression)
-    } else if (!ts.isExpression(node) && !ts.isFunctionLike(node) && !ts.isClassLike(node)) {
-      // No `return` stands in an expression, and a long sum is nested too deep to go into it.
-      ts.forEachChild(node, visit)
-    }
-  }
-  visit(body)
-  return found
 }
