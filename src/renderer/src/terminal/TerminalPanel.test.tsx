@@ -908,6 +908,41 @@ describe('terminal panel', () => {
     }
   )
 
+  it.each([
+    ['takes the keyboard from a button', 'after', 'button'],
+    ['takes the keyboard from a button', 'before', 'button'],
+    ['leaves the keyboard in a message', 'after', 'message'],
+    ['leaves the keyboard in a message', 'before', 'message']
+  ])('%s where the palette was opened with its key when it opens %s that closes', async (_what, when, from) => {
+    const view = (open: boolean): ReactElement => (
+      <>
+        <Panel />
+        {from === 'button' ? <button type="button">Target</button> : <input aria-label="Target" />}
+        <CommandPalette open={open} items={[]} />
+      </>
+    )
+    const { rerender } = render(view(false))
+    const answer = openLate()
+    const target = from === 'button' ? screen.getByRole('button', { name: 'Target' }) : screen.getByLabelText('Target')
+    target.focus()
+    // This leaves the keyboard where it is, as the key for the terminal does.
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    await user.keyboard('{Control>}k{/Control}')
+    rerender(view(true))
+    await user.keyboard('a')
+    if (when === 'before') {
+      answer()
+      await waitFor(() => expect(names()).toEqual(['shell']))
+    }
+    rerender(view(false))
+    if (when === 'after') {
+      expect(target).toHaveFocus()
+      answer()
+    }
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    await waitFor(() => expect(from === 'button' ? field('shell') : target).toHaveFocus())
+  })
+
   it('leaves the keyboard alone when the new terminal ended before the dialog over it closes', async () => {
     render(<Panel />)
     await add()

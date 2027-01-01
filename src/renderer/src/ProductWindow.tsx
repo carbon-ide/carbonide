@@ -42,7 +42,7 @@ import { AddVsCodeTheme } from './settings/AddVsCodeTheme'
 import { SettingsView } from './settings/SettingsView'
 import { ThemeEditor } from './settings/ThemeEditor'
 import { ChangesPanel } from './shell/ChangesPanel'
-import { matchesShortcut, menusOf, paletteItems, type Command } from './shell/commands'
+import { matchesShortcut, menusOf, PALETTE_SHORTCUT, paletteItems, type Command } from './shell/commands'
 import { FilesPanel } from './shell/FilesPanel'
 import { briefsToReview, changesToReview, folderName, writtenBriefs, type WrittenBriefs } from './shell/fileTree'
 import { PanelEdge } from './shell/PanelEdge'
@@ -1243,7 +1243,7 @@ export function ProductWindow(): ReactElement {
     {
       id: PALETTE_COMMAND,
       title: 'Command palette',
-      shortcut: 'Mod+K',
+      shortcut: PALETTE_SHORTCUT,
       group: 'Palette',
       menu: 'View',
       run: () => setPaletteOpen(true)

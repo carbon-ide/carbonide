@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { DEFAULT_TERMINAL_SIZE, type TerminalEvent, type TerminalStart } from '../../../shared/terminal'
 import type { Theme } from '../../../shared/themes'
+import { matchesShortcut, PALETTE_SHORTCUT } from '../shell/commands'
 import { isInTerminal, keyOwner, mayTakeKeyboard } from './keys'
 import { createScreen, type FindResult, type TerminalScreen } from './screen'
 
@@ -290,7 +291,10 @@ export function useTerminals(
         } else if (target instanceof Element) {
           // A dialog that opens next gives the keyboard back here, also to a file or the map, and not to the terminal.
           lastField.current = target
-          if (!mayTakeKeyboard(target)) {
+          // The key of the palette works from anywhere, so it does not use the button that has the keyboard.
+          const opensPalette =
+            target instanceof HTMLButtonElement && matchesShortcut(event, PALETTE_SHORTCUT, api.platform === 'darwin')
+          if (!mayTakeKeyboard(target) && !opensPalette) {
             wentElsewhere.current = true
           }
         }
