@@ -393,8 +393,10 @@ export function useTerminals(
             afterOverlay(() => {
               const now = document.activeElement
               // A chosen command works on what got the keyboard back, or moved the keyboard itself. The button that asked
-              // for the terminal needs neither.
-              const isFree = mayTakeKeyboard(now) || (now === askedFrom.current && now instanceof HTMLButtonElement)
+              // for the terminal needs neither, unless the person went on with the keys there, as in the file tree.
+              const isFree =
+                mayTakeKeyboard(now) ||
+                (!wentElsewhere.current && now === askedFrom.current && now instanceof HTMLButtonElement)
               // With the keyboard, the terminal would also take the selected text away from Copy.
               const hasSelection = document.getSelection()?.isCollapsed === false
               // Another terminal can have come to the front in the meantime, or this one can be gone.

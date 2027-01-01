@@ -648,6 +648,33 @@ describe('terminal panel', () => {
     expect(element).toHaveFocus()
   })
 
+  it.each([
+    ['leaves the keyboard in a folder that the person opened with a key', '{ArrowRight}'],
+    ['takes the keyboard from a folder that the person did not use', '']
+  ])('%s when a menu closes after a slow start', async (_what, keys) => {
+    render(
+      <>
+        <MenuBar menus={[{ label: 'View', items: [{ id: 'changes', title: 'Go to changes' }] }]} onSelect={vi.fn()} />
+        <Panel />
+        <button type="button">src</button>
+      </>
+    )
+    const answer = openLate()
+    const folder = screen.getByRole('button', { name: 'src' })
+    folder.focus()
+    // This leaves the keyboard in the folder, as the key for the terminal does.
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    if (keys) {
+      await user.keyboard(keys)
+    }
+    await user.click(screen.getByRole('menuitem', { name: 'View' }))
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    expect(keys ? folder : field('shell')).toHaveFocus()
+  })
+
   it('leaves selected text to Copy in a menu after a slow start', async () => {
     render(
       <>
