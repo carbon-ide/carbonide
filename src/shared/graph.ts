@@ -196,7 +196,7 @@ export type UnclearReason = (typeof UNCLEAR_REASONS)[number]
 export type PagePart = {
   /** The same on every page. It is the id of the node when the part has one. */
   id: string
-  /** The node in the graph. Null for a function without a name. */
+  /** The node in the graph. Null for a function without a name, and for one in an object such as `bikeApi.getAll`. */
   node: string | null
   /** `getBike`, `POST /api/notes` for a route handler, `loading.tsx` for a file, or `onClick` for a function without a name. */
   name: string
