@@ -1,0 +1,37 @@
+{
+  "name": "Monochrome Dark",
+  "type": "dark",
+  "colors": {
+    "app.background": "#0A0A0A",
+    "panel.background": "#0D0D0D",
+    "map.background": "#0A0A0A",
+    "map.grid": "#2A2A2A",
+    "map.wire": "#4A4A4A",
+    "raised.background": "#1C1C1C",
+    "card.background": "#0D0D0D",
+    "border": "#2A2A2A",
+    "text": "#EDEDED",
+    "text.muted": "#9A9A9A",
+    "button": "#EDEDED",
+    "button.text": "#0A0A0A",
+    "danger": "#E39A9A",
+    "needsYou": "#D9B877"
+  },
+  "code": {
+    "keyword": "#BDBDBD",
+    "string": "#9FC5A8",
+    "function": "#FFFFFF"
+  },
+  "changes": {
+    "added": "#16241A",
+    "removed": "#2C1818"
+  },
+  "terminal": {
+    "ansiBlue": "#93B1D6",
+    "ansiMagenta": "#C5A3CF",
+    "ansiCyan": "#8FC3C3",
+    "ansiBrightBlue": "#B4CBE6",
+    "ansiBrightMagenta": "#DABFE2",
+    "ansiBrightCyan": "#B0D9D9"
+  }
+}

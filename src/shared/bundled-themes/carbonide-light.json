@@ -1,0 +1,29 @@
+{
+  "name": "Carbonide Light",
+  "type": "light",
+  "colors": {
+    "app.background": "#E4E9F4",
+    "panel.background": "#FBFCFF",
+    "map.background": "#F3F6FC",
+    "map.grid": "#C9D3E7",
+    "map.wire": "#8796B5",
+    "raised.background": "#E9EEF9",
+    "card.background": "#FFFFFF",
+    "border": "#CBD3E4",
+    "text": "#1C2438",
+    "text.muted": "#5B667E",
+    "button": "#1B2437",
+    "button.text": "#FEFFFF",
+    "danger": "#A62B35",
+    "needsYou": "#96590A"
+  },
+  "code": {
+    "keyword": "#8B2FA8",
+    "string": "#0A7350",
+    "function": "#1A4FC4"
+  },
+  "changes": {
+    "added": "#CDECDF",
+    "removed": "#FADCDC"
+  }
+}

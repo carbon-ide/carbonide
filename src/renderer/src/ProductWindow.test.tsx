@@ -433,7 +433,11 @@ describe('ProductWindow', () => {
     await user.click(view.getByRole('radio', { name: 'Dark' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { mode: 'dark' } })
     expect(view.getByRole('radio', { name: 'Dark' })).toBeChecked()
-    expect(offered('Light theme')).toEqual(['Carbonide Light, Built in', 'Docs, Built in'])
+    expect(offered('Light theme')).toEqual([
+      'Monochrome Light, Built in',
+      'Carbonide Light, Built in',
+      'Docs, Built in'
+    ])
     await user.click(view.getByRole('option', { name: 'Docs, Built in' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { light: 'docs' } })
     expect(view.getByRole('option', { name: 'Docs, Built in' })).toHaveAttribute('aria-selected', 'true')
@@ -443,6 +447,7 @@ describe('ProductWindow', () => {
     act(() => emit(themeState({ themes, problems: [problem] })))
     act(() => emit(themeState({ themes, problems: [problem] })))
     expect(offered('Dark theme')).toEqual([
+      'Monochrome Dark, Built in',
       'Carbonide Dark, Built in',
       'Graphite, Built in',
       'Kelp, Made by you',
