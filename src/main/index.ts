@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, nativeTheme, protocol, safeStorage, shell }
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
+import graphWorkerPath from '../host/graph-worker?modulePath'
 import harnessChildPath from '../host/adapters/harness-child?modulePath'
 import { IPC_CHANNELS } from '../shared/ipc'
 import {
@@ -137,6 +138,7 @@ const host = createHostRuntime({
   fork: (tag) =>
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
+      CARBONIDE_GRAPH_WORKER: graphWorkerPath,
       CARBONIDE_HARNESS_CHILD: harnessChildPath,
       [AGENTS_DIR]: agentsFolder(app.getPath('userData')),
       [HOST_TAG]: tag

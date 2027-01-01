@@ -107,10 +107,12 @@ export type HostRuntimeOptions = {
 
 const HEARTBEAT_INTERVAL_MS = 1000
 const WATCH_READY_TIMEOUT_MS = 4000
-const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
-const RELOAD_TIMEOUT_MS = 20000
+/** Nobody waits for a reload, so this only ends one that hangs. A very large project can take more than 20 seconds. */
+const RELOAD_TIMEOUT_MS = 60000
 const OPEN_COMMIT_DEADLINE_MS = 25000
+/** An open may compile for as long as it can still be committed. */
+const OPEN_COMPILE_TIMEOUT_MS = OPEN_COMMIT_DEADLINE_MS
 const GIT_FOLDER_RETRY_MS = 10000
 const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
@@ -389,13 +391,24 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     pendingHashes = null
   }
 
-  /** Hashes of the published graph. A call before the background work is done finishes it at once. */
+  /**
+   * Hashes of the published graph. A call before the background work is done finishes it at once, or returns null while
+   * another thread still does it.
+   */
   function getSourceHashes(): SourceHashes | null {
     if (pendingHashes) {
       sourceHashes = pendingHashes.hashes()
       pendingHashes = null
     }
     return sourceHashes
+  }
+
+  /** The project can be closed, or its graph replaced, before the hashes arrive. */
+  async function takeHashesLater(later: Promise<SourceHashes | null> | undefined, snapshot: GraphSnapshot): Promise<void> {
+    const hashes = await later
+    if (hashes && graphSnapshot === snapshot) {
+      sourceHashes = hashes
+    }
   }
 
   /** Hashes in short turns, so the source text is released even if nobody asks for a hash. */
@@ -528,6 +541,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     // A newer load can be running already. Its own result decides then.
     void openBriefs(root).refresh(seq === loadSeq)
+    void takeHashesLater(loaded.hashesLater, graphSnapshot)
     return true
   }
 

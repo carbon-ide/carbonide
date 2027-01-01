@@ -1,11 +1,16 @@
 import { HOST_MESSAGE } from '../shared/ipc'
 import { agentLeftovers, onAgentProcesses } from './adapters/agent-process'
+import { createGraphLoader } from './graph-loader'
 import { HOST_TAG, processTree, startOf, type ProcessRoot } from './process-tree'
 import { createHostRuntime, type HostPort } from './runtime'
 import { LEFT_REPORT_MS, SHUTDOWN_CANCEL_MS, SHUTDOWN_END_MS } from './stop-times'
 
 const runsDir = process.env.CARBONIDE_AGENT_RUNS_DIR
-const runtime = createHostRuntime(runsDir ? { runsDir } : {})
+const graphWorkerPath = process.env.CARBONIDE_GRAPH_WORKER
+const runtime = createHostRuntime({
+  ...(runsDir ? { runsDir } : {}),
+  ...(graphWorkerPath ? { load: createGraphLoader(graphWorkerPath).load } : {})
+})
 const hostTag = process.env[HOST_TAG]
 const self: ProcessRoot = { pid: process.pid, startedAt: Date.now() - process.uptime() * 1000 }
 

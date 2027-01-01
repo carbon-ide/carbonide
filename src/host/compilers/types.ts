@@ -23,6 +23,8 @@ export type LoadResult =
       hashes?: () => SourceHashes
       /** Does a part of the work of `hashes`. Returns false when no part is left. */
       hashNext?: () => boolean
+      /** The hashes of a load in another thread, which has the text. Null when a later load or a failure ended the work. */
+      hashesLater?: Promise<SourceHashes | null>
     }
   | { ok: false; error: string; code?: DetectCode }
 
