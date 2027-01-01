@@ -1,6 +1,7 @@
 import * as ts from 'typescript'
 import { hasServerDirective, isFunctionLiteral, unwrap } from '../../graph/uses'
 import {
+  contains,
   declaresName,
   fixedText,
   functionsIn,
@@ -439,10 +440,42 @@ export function createOutside(
 
   /**
    * Whether a call can wait for the entries of a list that it gets. Of the globals, only `Promise.all` and its like do. A
-   * function of the project is read itself with the list, so `Promise.all(promises)` in it is found there.
+   * function of the project can when its code waits for something, which `(days) => days.toSorted()` does not.
    */
   function canWaitForList(callee: ts.Expression, env: Env): boolean {
-    return WAITS_FOR_ALL.test(callee.getText()) || (rootKind(callee, env) !== 'global' && calledBy(callee, env, false).length === 0)
+    if (WAITS_FOR_ALL.test(callee.getText())) {
+      return true
+    }
+    const called = calledBy(callee, env, false)
+    return called.length > 0 ? waitsInside(called) : rootKind(callee, env) !== 'global'
+  }
+
+  /** Whether one of the functions waits for something, also in a function of the project that it calls. */
+  function waitsInside(fns: readonly FunctionValue[]): boolean {
+    const seen = new Set<ts.Node>()
+    const open = [...fns]
+    for (let fn = open.pop(); fn && seen.size < MAX_REACHED; fn = open.pop()) {
+      const { body } = fn.node
+      if (!body || seen.has(fn.node)) {
+        continue
+      }
+      seen.add(fn.node)
+      const env = reader.callOf(fn, null)
+      const isFound = contains(
+        body,
+        (node) => {
+          if (ts.isCallExpression(node)) {
+            open.push(...calledBy(unwrap(node.expression), env, false))
+          }
+          return isWait(node)
+        },
+        true
+      )
+      if (isFound) {
+        return true
+      }
+    }
+    return false
   }
 
   /** The variable that a name stands for, also when it can get another value. */
@@ -667,6 +700,16 @@ export function createOutside(
   }
 
   return { directOf, calledBy, reachOf, waitOfHanded, isMade }
+}
+
+/** Whether code waits for a promise here, as `await request`, `Promise.all(requests)` and `request.catch(report)` do. */
+function isWait(node: ts.Node): boolean {
+  return (
+    ts.isAwaitExpression(node) ||
+    (ts.isForOfStatement(node) && node.awaitModifier !== undefined) ||
+    (ts.isPropertyAccessExpression(node) &&
+      (WAITS_FOR_ALL.test(node.getText()) || /^(then|catch|finally)$/.test(node.name.text)))
+  )
 }
 
 /** What a function can give back. */
