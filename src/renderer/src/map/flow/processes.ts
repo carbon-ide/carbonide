@@ -274,6 +274,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
   const used = new Set(usedByHub.map(({ to }) => to))
   /** What the screen asks for itself, outside of its functions. */
   const answers = new Set(usedByHub.filter(isRemote).map(({ to }) => to))
+  /** Functions that share a helper are one process, and it can begin in both places. */
+  const startOf = (entry: string): Place => (onServer.has(entry) || answers.has(entry) ? 'Server' : 'Screen')
   const seeds = [
     ...new Set([
       ...beforeScreen,
@@ -329,7 +331,13 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
     if (added.length === 0) {
       break
     }
-    added.forEach((id) => entries.add(id))
+    for (const id of added) {
+      entries.add(id)
+      // What only the server part needs runs there too.
+      if (owners.get(id)!.every((entry) => startOf(entry) === 'Server')) {
+        onServer.add(id)
+      }
+    }
   }
 
   const isEntry = (id: string): boolean => entries.has(id)
@@ -380,8 +388,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
       rest.push(...own)
       continue
     }
-    const place = own.every((entry) => onServer.has(entry) || answers.has(entry)) ? 'Server' : 'Screen'
-    processes.push({ key: root, lead: leadOf(own), place, steps: stepsOf(index, own, functions, place), isRest: false })
+    const place = own.every((entry) => startOf(entry) === 'Server') ? 'Server' : 'Screen'
+    processes.push({ key: root, lead: leadOf(own), place, steps: stepsOf(index, own, functions, startOf), isRest: false })
     own.forEach((entry) => processOf.set(entry, root))
   }
 
@@ -400,7 +408,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
           if (!processOf.has(to)) {
             processOf.set(to, to)
             const functions = [...reach(index, [to], (other) => isHub(other) || isEntry(other))].sort()
-            processes.push({ key: to, lead: to, place: 'Background', steps: stepsOf(index, [to], functions, 'Background'), isRest: false })
+            processes.push({ key: to, lead: to, place: 'Background', steps: stepsOf(index, [to], functions, () => 'Background'), isRest: false })
           }
           addWay(key, processOf.get(to)!, true)
         } else if (processOf.has(to) && isEntry(to)) {
@@ -420,7 +428,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
 }
 
 /** A step begins where a process does, where it asks another place for something, and where that place answers. */
-function stepsOf(index: CodeIndex, entries: readonly string[], functions: readonly string[], start: Place): Step[] {
+function stepsOf(index: CodeIndex, entries: readonly string[], functions: readonly string[], startOf: (entry: string) => Place): Step[] {
+  const start = startOf(entries[0]!)
   const inside = new Set(functions)
   const leads = new Set(entries)
   for (const id of functions) {
@@ -442,7 +451,7 @@ function stepsOf(index: CodeIndex, entries: readonly string[], functions: readon
     }
   }
   const places = new Map<string, Place>()
-  const waiting = entries.map((id) => ({ id, place: start }))
+  const waiting = entries.map((id) => ({ id, place: startOf(id) }))
   for (let next = waiting.shift(); next; next = waiting.shift()) {
     const { id, place } = next
     if (places.has(id)) {

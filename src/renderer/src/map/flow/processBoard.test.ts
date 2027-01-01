@@ -265,6 +265,42 @@ describe('what makes a page work', () => {
     expect(cards).toContain('Smaller parts | Screen | 3 parts')
   })
 
+  it('tells the server part of a page from its browser part, also when they share a helper', () => {
+    const file = 'pages/shop.tsx'
+    const isActive = uses('calls', 'isActive', 'lib/isActive.ts')
+    const graph = graphWith([
+      codeNode(file, 'getServerSideProps', [uses('calls', 'loadBikes', 'lib/bikes.ts')]),
+      codeNode(file, 'ShopPage', [uses('calls', 'useBikeSearch', 'lib/search.ts'), uses('shows', 'BikeList', 'components/BikeList.tsx')]),
+      codeNode('lib/bikes.ts', 'loadBikes', [isActive]),
+      codeNode('lib/search.ts', 'useBikeSearch', [isActive]),
+      codeNode('lib/isActive.ts', 'isActive'),
+      codeNode('components/BikeList.tsx', 'BikeList')
+    ])
+    const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, file, badges: ['server'] } : node))
+    const own = { ...graph, nodes }
+    const cards = cardsOf(boardOf(own, idOf(boardOf(own, SHOP), 'Load bikes'))).join()
+    expect(cards).toContain('Load bikes | Server')
+    expect(cards).toContain('Use bike search | Screen')
+  })
+
+  it('keeps what two loads of a server page share on the server', () => {
+    const query = uses('calls', 'query', 'lib/query.ts')
+    const graph = graphWith([
+      codeNode('app/shop/page.tsx', 'ShopPage', [
+        uses('calls', 'loadBikes', 'lib/bikes.ts'),
+        uses('calls', 'loadStats', 'lib/stats.ts'),
+        uses('shows', 'Form', 'components/Form.tsx')
+      ]),
+      codeNode('lib/bikes.ts', 'loadBikes', [query]),
+      codeNode('lib/stats.ts', 'loadStats', [query]),
+      codeNode('lib/query.ts', 'query'),
+      codeNode('components/Form.tsx', 'Form')
+    ])
+    graph.data = { ...SHOP_DATA, uses: [{ from: 'fn:lib/query.ts::query:0', model: 'Order', kind: 'reads', line: 4 }] }
+    const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, badges: ['server'] } : node))
+    expect(cardsOf(boardOf({ ...graph, nodes }, SHOP))).toContain('Query | Server | 3 steps')
+  })
+
   it('shows the models that the functions of a screen and the screen itself use', () => {
     const graph = graphWith(shopCode())
     const toggle = 'fn:components/Panel.tsx::toggle:0'
