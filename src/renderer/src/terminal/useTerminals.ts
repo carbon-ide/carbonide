@@ -321,15 +321,14 @@ export function useTerminals(
           }
           return
         }
-        // A click inside what already has the keyboard, as on another line of a file, sends no focus event. A button that
-        // takes the keyboard sends one. A button of the window leaves it where it is, so an earlier click still counts.
-        // The options of a select are next to its button, and a press on one leaves the keyboard on that button.
+        // A click inside what already has the keyboard, as on another line of a file, sends no focus event. A press
+        // that leaves the keyboard elsewhere, as on a scroll bar, a button of the window or an option of a select, keeps
+        // the earlier click. Without the keyboard anywhere, as when the press closed a menu, that click is over.
         const focused = document.activeElement
-        const holder = focused?.closest('.ui-select') ?? focused
-        if (holder?.contains(target)) {
-          clicked.current = focused
-        } else if (!target.closest('button')) {
+        if (focused === document.body || isInOverlay(focused)) {
           clicked.current = null
+        } else if (focused?.contains(target)) {
+          clicked.current = focused
         }
         clickedLast.current = true
         if (field && !mayTakeKeyboard(field)) {
@@ -359,6 +358,13 @@ export function useTerminals(
           lastField.current = target
         }
       }
+      // A click on the map takes the keyboard away. When the window goes to the back, the element stays the active one.
+      const onBlur = ({ target, relatedTarget }: FocusEvent): void => {
+        const isGone = relatedTarget === null && target !== document.activeElement
+        if (isGone && target instanceof Element && !isInOverlay(target)) {
+          clicked.current = null
+        }
+      }
       // When the person comes back to the window, what had the keyboard gets a focus event again, and not from a click.
       const onLeave = (): void => {
         clickedLast.current = false
@@ -366,6 +372,7 @@ export function useTerminals(
       window.addEventListener('keydown', onKey, true)
       window.addEventListener('mousedown', onPress, true)
       window.addEventListener('focusin', onFocus, true)
+      window.addEventListener('focusout', onBlur, true)
       window.addEventListener('blur', onLeave)
       /** The person is busy in the terminal on screen: they type in it, search it, or are asked about a paste in it. */
       const usesOther = (): boolean => {
@@ -479,6 +486,7 @@ export function useTerminals(
           window.removeEventListener('keydown', onKey, true)
           window.removeEventListener('mousedown', onPress, true)
           window.removeEventListener('focusin', onFocus, true)
+          window.removeEventListener('focusout', onBlur, true)
           window.removeEventListener('blur', onLeave)
           isStarting.current = false
           early.current = []

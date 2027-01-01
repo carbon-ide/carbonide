@@ -987,7 +987,35 @@ describe('terminal panel', () => {
     expect(field('shell')).toHaveFocus()
   })
 
-  it('leaves the keyboard in a file that a command went to after a click on it and then on the map', async () => {
+  it('takes the keyboard from a clicked folder after a press on the scroll bar around it', async () => {
+    render(
+      <>
+        <MenuBar menus={[{ label: 'View', items: [{ id: 'changes', title: 'Go to changes' }] }]} onSelect={vi.fn()} />
+        <Panel />
+        <div data-testid="files">
+          <button type="button">src</button>
+        </div>
+      </>
+    )
+    const answer = openLate()
+    await add()
+    await user.click(screen.getByRole('menuitem', { name: 'View' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    const folder = screen.getByRole('button', { name: 'src' })
+    await user.click(folder)
+    // A scroll bar sends its press to the part that scrolls, and moves no keyboard.
+    fireEvent.mouseDown(screen.getByTestId('files'))
+    expect(folder).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(field('shell')).toHaveFocus()
+  })
+
+  it.each([
+    ['on the map', false],
+    ['on the map to close a menu', true]
+  ])('leaves the keyboard in a file that a command went to after a click on it and then %s', async (_, menuOpen) => {
     const goToChanges = (): void => screen.getByRole('button', { name: 'cart.ts, changed' }).focus()
     render(
       <>
@@ -1001,6 +1029,9 @@ describe('terminal panel', () => {
     await add()
     const file = screen.getByRole('button', { name: 'cart.ts, changed' })
     await user.click(file)
+    if (menuOpen) {
+      await user.click(screen.getByRole('menuitem', { name: 'View' }))
+    }
     await user.click(screen.getByText('Map'))
     expect(document.body).toHaveFocus()
     await user.click(screen.getByRole('menuitem', { name: 'View' }))
