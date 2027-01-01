@@ -34,7 +34,7 @@ const HOST = `
     if (request) process.send({ id: request.id, type: 'heartbeat', payload: { at: 1, count: 7 } })
   })`
 
-function startHost(logsDir: string) {
+function startHost(logsDir: string, memoryLines?: () => string[]) {
   const script = join(tempDir(), 'host.cjs')
   writeFileSync(script, HOST)
   const hosts: ChildProcess[] = []
@@ -43,6 +43,7 @@ function startHost(logsDir: string) {
   const notices: string[] = []
   const runtime = createHostRuntime({
     logsDir,
+    memoryLines,
     processTree: () => ({ remember: async () => undefined, end: async () => 'gone', left: () => [], shown: () => [] }),
     createChannel: () => {
       const port = Object.assign(new EventEmitter(), {
@@ -102,6 +103,17 @@ describe('a host process that crashes', () => {
     expect(hosts).toHaveLength(2)
     await expect(runtime.heartbeat()).resolves.toEqual({ at: 1, count: 7 })
     expect(notices).toHaveLength(1)
+  })
+
+  it('puts the last lines about the memory into the crash file, before the output', async () => {
+    const logsDir = join(tempDir(), 'logs')
+    const lines = ['[memory] 612 MB: window 310', '[memory] 900 MB: window 320']
+    const { runtime, hosts, notices } = startHost(logsDir, () => lines)
+    await runtime.heartbeat()
+    hosts[0]?.send({ code: `console.error('last words'); process.exit(3)` })
+    await vi.waitFor(() => expect(notices).toHaveLength(1), { timeout: 10_000 })
+    const text = readFileSync(join(logsDir, readdirSync(logsDir)[0] ?? ''), 'utf8')
+    expect(text).toContain(`Exit code: 3\n\nMemory before the crash:\n${lines.join('\n')}\n\nlast words\n`)
   })
 
   it('says why V8 ended the host, but saves nothing from the environment', async () => {

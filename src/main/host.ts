@@ -261,6 +261,8 @@ export function createHostRuntime(options: {
   processTree?: (target: () => ProcessTarget) => HostTree
   /** The folder for the crash files. */
   logsDir?: string
+  /** The last lines about the memory, for the crash file. */
+  memoryLines?: () => string[]
   /** Gets what each host writes, from its start on. */
   onOutput?: (output: NodeJS.ReadableStream | null | undefined) => void
 }): HostRuntime {
@@ -558,11 +560,12 @@ export function createHostRuntime(options: {
    */
   async function reportCrash(code: number, output: HostOutput, fatal: FatalError | null): Promise<string> {
     const at = new Date()
+    const memory = options.memoryLines?.()
     await output.finish()
     const text = [...(fatal ? [`${fatal.details}\n\n`] : []), output.text()].join('')
     let path = null as string | null
     if (options.logsDir) {
-      const written = writeCrashFile(options.logsDir, { at, code, output: text })
+      const written = writeCrashFile(options.logsDir, { at, code, output: text, memory })
       await atMost(
         CRASH_FILE_WAIT_MS,
         written.then((file) => {
