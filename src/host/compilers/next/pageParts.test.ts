@@ -1006,6 +1006,31 @@ describe('what a page does', () => {
     expect(read(body, RIDES, top).parts).toEqual([])
   })
 
+  it('reads no formatter of texts that a page collects to save them', () => {
+    const top = [...RIDES_TOP, "import { createClient } from '@supabase/supabase-js'", "const supabase = createClient('', '')"]
+    const body = [
+      'const days = []',
+      'for (const date of params.dates) days.push(formatDate(date))',
+      "await supabase.from('days').insert(days)",
+      'return <p>Saved</p>'
+    ]
+    expect(read(body, RIDES, top).parts).toEqual([])
+  })
+
+  it('has a part for a list of functions that a component hands to an element', () => {
+    const [files, top] = component('Ride', [
+      ...RIDES_TOP,
+      "import { Menu } from 'menu'",
+      'export function Ride({ id }) {',
+      '  const actions = []',
+      '  actions.push(() => removeRide(id))',
+      '  return <Menu actions={actions} />',
+      '}'
+    ])
+    // The component fills the list while it is made, so the change counts as read then.
+    expect(read(['return <Ride id={params.id} />'], { ...RIDES, ...files }, top).parts).toEqual(['reads removeRide', 'shows Ride'])
+  })
+
   it.each([
     ['a text that grows', 'const slugs = getSlugs()', ['reads getSlugs']],
     ['a list that grows, in an object for a package', 'const tree = useTree({ items: toRows(params.nodes, []) })', []]
