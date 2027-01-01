@@ -301,7 +301,14 @@ describe('what a page reads', () => {
     ['concat in forEach', 'return <p>{(await concatAll(params.groups)).length}</p>', ['reads concatAll']],
     ['concat by name', 'return <p>{(await concatNamed(params.ids)).length}</p>', ['reads concatNamed']],
     ['a spread in a new list', 'return <p>{(await spreadAll(params.groups)).length}</p>', ['reads spreadAll']],
-    ['console', 'return <p>{await logAll(params.dates)}</p>', []]
+    ['console', 'return <p>{await logAll(params.dates)}</p>', []],
+    ['push of a list in forEach, given back', 'return <p>{(await Promise.all(listedIn(params.groups))).length}</p>', ['reads listedIn']],
+    ['push of a list in a for loop, given back', 'return <p>{(await Promise.all(listedFor(params.groups))).length}</p>', ['reads listedFor']],
+    ['push of a request in forEach, given back', 'return <p>{(await Promise.all(singleIn(params.ids))).length}</p>', ['reads singleIn']],
+    ['push of a request in a for loop, given back', 'return <p>{(await Promise.all(singleFor(params.ids))).length}</p>', ['reads singleFor']],
+    ['push of a list in forEach, given back without Promise.all', 'return <p>{(await listedIn(params.groups)).length}</p>', []],
+    ['push of a request in forEach, given back without Promise.all', 'return <p>{(await singleIn(params.ids)).length}</p>', []],
+    ['push of a request that a function of the project gets', 'return <p>{(await singleAll(params.ids)).length}</p>', ['reads singleAll']]
   ])('depend on who waits for a list that a function puts together: %s', (_, body, parts) => {
     const files = {
       'lib/collect.ts': [
@@ -319,10 +326,16 @@ describe('what a page reads', () => {
         'export function concatAll(groups) { let requests = []; groups.forEach((group) => { requests = requests.concat(group.ids.map((id) => getRide(id))) }); return Promise.all(requests) }',
         'export function concatNamed(ids) { let requests = []; requests = requests.concat(ids.map(getRide)); return Promise.all(requests) }',
         'export function spreadAll(groups) { let requests = []; for (const group of groups) { requests = [...requests, ...group.ids.map((id) => getRide(id))] } return Promise.all(requests) }',
+        'export function listedIn(groups) { const requests = []; groups.forEach((group) => { requests.push(...group.ids.map((id) => getRide(id))) }); return requests }',
+        'export function listedFor(groups) { const requests = []; for (const group of groups) { requests.push(...group.ids.map((id) => getRide(id))) } return requests }',
+        'export function singleIn(ids) { const requests = []; ids.forEach((id) => { requests.push(getRide(id)) }); return requests }',
+        'export function singleFor(ids) { const requests = []; for (const id of ids) { requests.push(getRide(id)) } return requests }',
+        'const all = (requests) => Promise.all(requests)',
+        'export function singleAll(ids) { const requests = []; ids.forEach((id) => { requests.push(getRide(id)) }); return all(requests) }',
         'export function logAll(dates) { const days = dates.map(formatDate); console.log(days); console.log(dates.map((date) => formatDate(date))); return days.length }'
       ]
     }
-    const names = 'concatAll, concatDays, concatNamed, dayMapOf, daysOf, logAll, pushKept, pushNamed, ridesInMap, ridesOf, shortDaysOf, spreadAll'
+    const names = 'concatAll, concatDays, concatNamed, dayMapOf, daysOf, listedFor, listedIn, logAll, pushKept, pushNamed, ridesInMap, ridesOf, shortDaysOf, singleAll, singleFor, singleIn, spreadAll'
     expect(read([body], { ...RIDES, ...files }, [`import { ${names} } from '@/lib/collect'`]).parts).toEqual(parts)
   })
 
@@ -759,21 +772,53 @@ describe('what a page does', () => {
     ['a wait in a function that it calls', 'removeNested', ['does removeNested']],
     ['a list whose entries are known', 'loadCities', ['unclear loadCities: only reads after an event']],
     ['no wait', 'sortedDays', []],
-    ['no wait, with a list whose entries are known', 'sortedCities', []]
+    ['no wait, with a list whose entries are known', 'sortedCities', []],
+    ['a part of the list in a constant', 'removeBatch', ['does removeBatch']],
+    ['a list that it fills again', 'removeRefilled', ['does removeRefilled']],
+    ['a package that it waits for', 'removeSettled', ['does removeSettled']],
+    ['Promise.all around a function without a wait', 'removeCompact', ['does removeCompact']],
+    ['a transaction of a database', 'removeTogether', ['does removeTogether']],
+    ['a transaction of a database, with a list whose entries are known', 'removeCities', ['does removeCities']],
+    ['a server action', 'submitDays', ['does saveDays']],
+    ['a wait for an import', 'exportDays', []],
+    ['a wait for a global', 'copyDays', []]
   ])('depends on whether a function of the project waits for the list that it gets: %s', (_, name, parts) => {
     const files = {
       'lib/helpers.ts': [
+        "import pSettle from 'p-settle'",
+        "import { PrismaClient } from '@prisma/client'",
+        'const prisma = new PrismaClient()',
         'export async function inOrder(requests) { for (const request of requests) await request }',
         'export const safely = (requests) => Promise.all(requests.map((request) => request.catch(report)))',
         'export const first = (requests) => Promise.all(requests.slice(0, 5))',
         'export const all = (requests) => Promise.all(requests)',
         'export const nested = (requests) => inOrder(requests)',
-        'export const sortDays = (days) => days.toSorted()'
+        'export const sortDays = (days) => days.toSorted()',
+        'export async function batch(requests) { const some = requests.slice(0, 5); await Promise.all(some) }',
+        'export async function refill(requests) { const some = []; for (const request of requests) some.push(request); await Promise.all(some) }',
+        'export async function settle(requests) { await pSettle(requests) }',
+        'export const compact = (list) => list.filter(Boolean)',
+        'export const inTransaction = (queries) => prisma.$transaction(queries)',
+        "export async function toCsv(days) { await import('papaparse'); return days.toSorted() }",
+        "export async function copy(days) { await navigator.clipboard.writeText('Days'); return days.toSorted() }"
       ],
+      'lib/days.ts': ["'use server'", "import { sql } from './db'", 'export async function saveDays(days) { await sql`insert into days (day) values ${sql(days)}` }'],
       'lib/wait.ts': [
-        "import { all, first, inOrder, nested, safely, sortDays } from './helpers'",
+        "import { PrismaClient } from '@prisma/client'",
+        "import { saveDays } from './days'",
+        "import { all, batch, compact, copy, first, inOrder, inTransaction, nested, refill, safely, settle, sortDays, toCsv } from './helpers'",
         "import { formatDate, getRide, removeRide } from './rides'",
         "const CITIES = ['Bern', 'Basel']",
+        'const prisma = new PrismaClient()',
+        'export async function removeBatch(ids) { await batch(ids.map((id) => removeRide(id))) }',
+        'export async function removeRefilled(ids) { await refill(ids.map((id) => removeRide(id))) }',
+        'export async function removeSettled(ids) { await settle(ids.map((id) => removeRide(id))) }',
+        'export async function removeCompact(ids) { await Promise.all(compact(ids.map((id) => removeRide(id)))) }',
+        'export async function removeTogether(ids) { await inTransaction(ids.map((id) => prisma.ride.delete({ where: { id } }))) }',
+        'export async function removeCities() { await inTransaction(CITIES.map((id) => prisma.ride.delete({ where: { id } }))) }',
+        'export async function submitDays(dates) { await saveDays(dates.map((date) => formatDate(date))) }',
+        'export async function exportDays(dates) { await toCsv(dates.map((date) => formatDate(date))) }',
+        'export async function copyDays(dates) { await copy(dates.map((date) => formatDate(date))) }',
         'export async function removeInOrder(ids) { await inOrder(ids.map((id) => removeRide(id))) }',
         'export async function removeSafely(ids) { await safely(ids.map((id) => removeRide(id))) }',
         'export async function removeFirst(ids) { await first(ids.map((id) => removeRide(id))) }',
@@ -822,12 +867,25 @@ describe('what a page does', () => {
     ['a short forEach', 'removeShort(params.ids)', ['does removeShort']],
     ['a for loop', 'removeLooped(params.ids)', ['does removeLooped']],
     ['a promise that another call gets', 'removeTold(params.ids); close()', ['does removeTold']],
+    ['a function of the project that waits', 'removeByHelper(params.ids)', ['does removeByHelper']],
+    ['a function of the project that waits, in forEach', 'removeEachByHelper(params.ids)', ['does removeEachByHelper']],
+    ['a package that waits', 'removeSettled(params.ids)', ['does removeSettled']],
+    ['a list that the click waits for', 'Promise.all(requestsOf(params.ids)).then(close)', ['does requestsOf']],
+    ['formatted texts that a function of the project gets', 'sortDays(params.dates)', []],
     ['formatted texts', 'keepDays(params.dates)', []]
   ])('has a change whose requests a function collects one by one: %s', (_, code, parts) => {
     const files = {
       'lib/single.ts': [
         "import toast from 'react-hot-toast'",
+        "import pSettle from 'p-settle'",
         "import { formatDate, removeRide } from './rides'",
+        'const all = (requests) => Promise.all(requests)',
+        'const sorted = (days) => days.toSorted()',
+        'export async function removeByHelper(ids) { const requests = []; for (const id of ids) requests.push(removeRide(id)); await all(requests) }',
+        'export async function removeEachByHelper(ids) { const requests = []; ids.forEach((id) => { requests.push(removeRide(id)) }); await all(requests) }',
+        'export async function removeSettled(ids) { const requests = []; for (const id of ids) requests.push(removeRide(id)); await pSettle(requests) }',
+        'export function requestsOf(ids) { const requests = []; ids.forEach((id) => { requests.push(removeRide(id)) }); return requests }',
+        'export async function sortDays(dates) { const days = []; for (const date of dates) days.push(formatDate(date)); await sorted(days) }',
         'export async function removeAll(ids) { const requests = []; ids.forEach((id) => { requests.push(removeRide(id)) }); await Promise.all(requests) }',
         'export async function removeShort(ids) { const requests = []; ids.forEach((id) => requests.push(removeRide(id))); await Promise.all(requests) }',
         'export async function removeLooped(ids) { const requests = []; for (const id of ids) { requests.push(removeRide(id)) } await Promise.all(requests) }',
@@ -835,7 +893,7 @@ describe('what a page does', () => {
         'export async function keepDays(dates) { const days = []; dates.forEach((date) => { days.push(formatDate(date)) }); await save(days.length) }'
       ]
     }
-    const names = 'keepDays, removeAll, removeLooped, removeShort, removeTold'
+    const names = 'keepDays, removeAll, removeByHelper, removeEachByHelper, removeLooped, removeSettled, removeShort, removeTold, requestsOf, sortDays'
     const body = [`return <button onClick={() => { ${code} }}>Go</button>`]
     expect(read(body, { ...RIDES, ...files }, [`import { ${names} } from '@/lib/single'`]).parts).toEqual(parts)
   })

@@ -366,7 +366,13 @@ export function createOutside(
   }
 
   function readCall(call: CallNode, env: Env, own: Own, outer: Wait, runs: Runs): void {
-    const wait = waitFrom(waitOf(call), outer)
+    const filled = filledBy(passedOn(call).parent)
+    const ownWait = waitOf(call)
+    // `requests.push(removeRide(id))`, and then `await all(requests)` or `await pSettle(requests)`
+    const later = filled && ownWait === 'no' ? waitOfPushed(call, env) : ownWait
+    // That is about the function that has the list, and not about a callback around `push`.
+    const isCollected = filled !== null && functionAround(filled) === env.node
+    const wait = waitFrom(later, isCollected ? 'returned' : outer)
     const callee = unwrap(ts.isCallExpression(call) ? call.expression : call.tag)
     const called = calledBy(callee, env, false)
     if (called.length > 0) {
@@ -374,7 +380,7 @@ export function createOutside(
       called.forEach((fn) => own.calls.push({ fn, args, wait }))
       return
     }
-    const direct = directOf(call, env, wait, isWaiting(waitOf(call)) ? null : runs)
+    const direct = directOf(call, env, wait, isWaiting(later) || isCollected ? null : runs)
     if (direct?.isReturned) {
       own.returned.push({ reach: direct.reach, wait })
     } else if (direct) {
@@ -407,9 +413,14 @@ export function createOutside(
   function ofCallback(call: ts.CallExpression, env: Env, outer: Wait, runs: Runs): { outer: Wait; runs: Runs } {
     const callee = unwrap(call.expression)
     const handed = waitOfHanded(call, callee, env)
-    const isOpen = handed === 'no' && MAKES_LIST.test(namesOf(callee).at(-1) ?? '')
+    const isOpen = !isWaiting(handed) && MAKES_LIST.test(namesOf(callee).at(-1) ?? '')
+    const found = isOpen ? ofHandedOn(call, env, outer, runs) : null
+    if (found?.outer === 'returned' && handed !== 'no') {
+      // The function gives back the list that `push` fills, so its entries only count for who waits for them.
+      return { outer: handed, runs: null }
+    }
     return (
-      (isOpen ? ofHandedOn(call, env, outer, runs) : null) ?? {
+      found ?? {
         outer: waitFrom(handed, outer),
         runs: isWaiting(handed) ? runsIn(runsOf(call, callee, env), outer, runs) : runs
       }
@@ -442,8 +453,8 @@ export function createOutside(
         continue
       }
       if (taker && callee && !isCollecting(callee)) {
-        const wait = waitOf(outermostCall(taker))
-        if (!givesFunctions(list) && (wait === 'no' || !canWaitForList(callee, env))) {
+        const wait = givesFunctions(list) ? waitOf(outermostCall(taker)) : waitOfTaker(taker, callee, env)
+        if (!givesFunctions(list) && wait === 'no') {
           // `JSON.stringify(dates.map(formatDate))` only works with the values.
           continue
         }
@@ -472,9 +483,28 @@ export function createOutside(
     return found
   }
 
+  /** How code waits for a request that `push` puts into a list, when a function or a package gets that list. */
+  function waitOfPushed(request: ts.Node, env: Env): Wait {
+    let found: Wait = 'no'
+    for (const taker of takersOf(request, (name) => variableOf(name, env))) {
+      const callee = taker ? unwrap(taker.expression) : null
+      if (taker && callee && !isCollecting(callee) && !isStateSetter(callee, env)) {
+        found = strongest(found, waitOfTaker(taker, callee, env))
+      }
+    }
+    return found
+  }
+
+  /** How code waits for the entries of a list through a call that gets it. */
+  function waitOfTaker(taker: ts.CallExpression, callee: ts.Expression, env: Env): Wait {
+    const wait = waitOf(outermostCall(taker))
+    // `Promise.all(compact(requests))` waits for the entries that `compact` gives back.
+    return wait === 'all' || (wait !== 'no' && canWaitForList(callee, env)) ? wait : 'no'
+  }
+
   /**
    * Whether a call can wait for the entries of a list that it gets. Of the globals, only `Promise.all` and its like do. A
-   * function of the project can when its code waits for something, which `(days) => days.toSorted()` does not.
+   * function of the project can when its code waits for what it gets, which `(days) => days.toSorted()` does not.
    */
   function canWaitForList(callee: ts.Expression, env: Env): boolean {
     if (WAITS_FOR_ALL.test(callee.getText())) {
@@ -484,13 +514,16 @@ export function createOutside(
     return called.length > 0 ? waitsInside(called) : rootKind(callee, env) !== 'global'
   }
 
-  /** Whether one of the functions waits for something, also in a function of the project that it calls. */
+  /**
+   * Whether one of the functions waits for something that it gets, also in a function of the project that it calls. A server
+   * action gets data and no requests.
+   */
   function waitsInside(fns: readonly FunctionValue[]): boolean {
     const seen = new Set<ts.Node>()
     const open = [...fns]
     for (let fn = open.pop(); fn && seen.size < MAX_REACHED; fn = open.pop()) {
       const { body } = fn.node
-      if (!body || seen.has(fn.node)) {
+      if (!body || seen.has(fn.node) || isServerAction(fn)) {
         continue
       }
       seen.add(fn.node)
@@ -501,7 +534,7 @@ export function createOutside(
           if (ts.isCallExpression(node)) {
             open.push(...calledBy(unwrap(node.expression), env, false))
           }
-          return isWait(node)
+          return waitsForInput(node, env)
         },
         true
       )
@@ -510,6 +543,77 @@ export function createOutside(
       }
     }
     return false
+  }
+
+  /**
+   * Whether code waits here for something that the function around it gets, as `await request`, `Promise.all(requests)`,
+   * `prisma.$transaction(queries)` and `request.catch(report)` do. `await import('papaparse')` does not.
+   */
+  function waitsForInput(node: ts.Node, env: Env): boolean {
+    if (ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier)) {
+      return isOfInput(node.expression, env, false)
+    }
+    const callee = ts.isCallExpression(node) ? unwrap(node.expression) : null
+    if (!ts.isCallExpression(node) || !callee || !ts.isPropertyAccessExpression(callee)) {
+      return false
+    }
+    const text = callee.getText()
+    if (WAITS_FOR_ALL.test(text) || RUNS_QUERIES.test(text)) {
+      return node.arguments.some((argument) => isOfInput(argument, env, true))
+    }
+    return /^(then|catch|finally)$/.test(callee.name.text) && isOfInput(callee.expression, env, false)
+  }
+
+  /**
+   * Whether a value comes from a parameter, also as an entry that a loop or a callback gets. With `isList`, code waits for the
+   * entries of the value, so a function of the project can hand them on, as in `Promise.all(compact(requests))`. Else that
+   * function has to wait itself.
+   */
+  function isOfInput(expression: ts.Expression, env: Env, isList: boolean, steps = 0): boolean {
+    const node = unwrap(expression)
+    const isAny = (items: readonly ts.Expression[], inList: boolean): boolean =>
+      items.some((item) => isOfInput(item, env, inList, steps + 1))
+    if (steps > MAX_STEPS) {
+      return false
+    }
+    if (ts.isIdentifier(node)) {
+      const source = reader.sourceOf(node, env)
+      return source.is === 'constant'
+        ? isOfInput(source.node, source.env, isList, steps + 1)
+        : ['parameter', 'other', 'changing'].includes(source.is)
+    }
+    if (ts.isArrayLiteralExpression(node)) {
+      // `const batch = []` gets its entries later on.
+      return node.elements.length === 0 || node.elements.some((item) => isAny([item], ts.isSpreadElement(item)))
+    }
+    if (ts.isConditionalExpression(node)) {
+      return isAny([node.whenTrue, node.whenFalse], isList)
+    }
+    if (ts.isBinaryExpression(node)) {
+      return isChoice(node) && isAny([node.left, node.right], isList)
+    }
+    if (
+      ts.isPropertyAccessExpression(node) ||
+      ts.isElementAccessExpression(node) ||
+      ts.isAwaitExpression(node) ||
+      ts.isSpreadElement(node)
+    ) {
+      return isAny([node.expression], isList)
+    }
+    if (!ts.isCallExpression(node)) {
+      // The values in a query such as sql`insert …` are no promises.
+      return false
+    }
+    const callee = unwrap(node.expression)
+    if (ts.isPropertyAccessExpression(callee) && isAny([callee.expression], isList)) {
+      // `requests.slice(0, 5)`
+      return true
+    }
+    const canHandOn =
+      calledBy(callee, env, false).length > 0
+        ? isList
+        : rootKind(callee, env) !== 'global' || /^(Array\.from|Promise\.\w+)$/.test(callee.getText())
+    return canHandOn && isAny(node.arguments, isList)
   }
 
   /** The variable that a name stands for, also when it can get another value. */
@@ -777,16 +881,6 @@ export function createOutside(
   return { directOf, calledBy, reachOf, waitOfHanded, isMade }
 }
 
-/** Whether code waits for a promise here, as `await request`, `Promise.all(requests)` and `request.catch(report)` do. */
-function isWait(node: ts.Node): boolean {
-  return (
-    ts.isAwaitExpression(node) ||
-    (ts.isForOfStatement(node) && node.awaitModifier !== undefined) ||
-    (ts.isPropertyAccessExpression(node) &&
-      (WAITS_FOR_ALL.test(node.getText()) || /^(then|catch|finally)$/.test(node.name.text)))
-  )
-}
-
 /** What a function can give back. */
 export function resultsIn(body: ts.ConciseBody): ts.Expression[] {
   if (!ts.isBlock(body)) {
@@ -993,6 +1087,15 @@ function filledBy(taker: ts.Node): ts.VariableDeclaration | null {
   )
 }
 
+/** The function that some code stands in, or its file. */
+function functionAround(node: ts.Node): ts.Node {
+  let around = node
+  while (!ts.isFunctionLike(around) && !ts.isSourceFile(around)) {
+    around = around.parent
+  }
+  return around
+}
+
 /** Whether the callback of a list gives back functions, as in `ids.map((id) => () => removeRide(id))`. */
 function givesFunctions(list: ts.CallExpression): boolean {
   return callbackResults(list).some(isFunctionLiteral)
@@ -1016,6 +1119,10 @@ const waitedLater = { value: new WeakMap<ts.VariableDeclaration, Wait>(), entry:
 /** From the weakest to the strongest. */
 const WAITS: readonly Wait[] = ['no', 'returned entry', 'returned list', 'returned', 'waited', 'all']
 
+function strongest(left: Wait, right: Wait): Wait {
+  return WAITS.indexOf(right) > WAITS.indexOf(left) ? right : left
+}
+
 /**
  * What a function does with a variable that it made before, as in `const bikes = getBikes()` and then `await bikes`. Of
  * several uses, the strongest counts. With `let`, a later `await query` waits for the first value or for one that was made
@@ -1029,7 +1136,7 @@ function laterWait(declaration: ts.VariableDeclaration, of: keyof typeof waitedL
     waitedLater[of].set(declaration, found)
     for (const use of usesOf(declaration)) {
       const wait = of === 'entry' ? waitOfEntry(use) : waitOf(use)
-      found = WAITS.indexOf(wait) > WAITS.indexOf(found) ? wait : found
+      found = strongest(found, wait)
     }
     waitedLater[of].set(declaration, found)
   }
@@ -1126,10 +1233,7 @@ export function waitOf(call: ts.Node): Wait {
   if (!isBody && !ts.isReturnStatement(parent)) {
     return 'no'
   }
-  let around: ts.Node = parent
-  while (!ts.isFunctionLike(around) && !ts.isSourceFile(around)) {
-    around = around.parent
-  }
+  const around = functionAround(parent)
   const isAsync = ts.canHaveModifiers(around) && ts.getModifiers(around)?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
   return isAsync ? 'waited' : 'returned'
 }
