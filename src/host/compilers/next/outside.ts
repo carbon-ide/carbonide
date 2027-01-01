@@ -275,7 +275,7 @@ export function createOutside(
     switch (source.is) {
       case 'constant':
         // `const { api } = grid.current`
-        return staysInside(source.node, source.env, steps + 1)
+        return !isCached(source.node, source.env) && staysInside(source.node, source.env, steps + 1)
       case 'package':
         return LOCAL.test(source.name)
       case 'other': {
@@ -288,6 +288,15 @@ export function createOutside(
       default:
         return source.is === 'parameter'
     }
+  }
+
+  /** Whether React keeps what a function of the project gives, as in `const getDb = cache(() => drizzle(…))`. */
+  function isCached(expression: ts.Expression, env: Env): boolean {
+    const node = unwrap(expression)
+    return (
+      ts.isCallExpression(node) &&
+      optionsOf(reader.evaluate(node.expression, env)).some((option) => option.is === 'package' && option.name === 'react#cache')
+    )
   }
 
   /** The package, as `postgres#default`, that gave or made what an expression starts with. `project#` is a function of it. */
@@ -311,6 +320,9 @@ export function createOutside(
       case 'package':
         return source.name
       case 'constant':
+        if (isCached(source.node, source.env)) {
+          return expression === root ? null : 'project#'
+        }
         return outsideOf(source.node, source.env, steps + 1)
       case 'function':
       case 'changing':
