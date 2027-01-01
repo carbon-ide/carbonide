@@ -338,10 +338,10 @@ void ready.then(() => {
     tests.filesChanged(event.root, event.paths)
   })
   host.onGraphUpdated((snapshot) => {
-    mapLog.sent()
+    mapLog.sent(snapshot.root)
     broadcastToWindows(IPC_CHANNELS.graphUpdated, snapshot)
   })
-  ipcMain.on(IPC_CHANNELS.graphDrawn, mapLog.drawn)
+  ipcMain.on(IPC_CHANNELS.graphDrawn, (_event, root: unknown) => mapLog.drawn(root))
   host.onGraphFailed((event) => {
     broadcastToWindows(IPC_CHANNELS.graphFailed, event)
   })

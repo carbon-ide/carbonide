@@ -2584,6 +2584,41 @@ describe('ProductWindow', () => {
     expect(get).toHaveBeenCalledTimes(reads)
   })
 
+  it('says that the map is drawn only once it is on the screen', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: null, unknown: true }) })
+    render(<ProductWindow />)
+    const update = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    await act(async () => update?.(SAMPLE_GRAPH))
+    const frame = (): Promise<unknown> => new Promise((resolve) => requestAnimationFrame(resolve))
+    for (let count = 0; count < 4; count += 1) {
+      await act(frame)
+    }
+    expect(screen.queryByRole('button', { name: 'Pages' })).not.toBeInTheDocument()
+    expect(window.carbonide.graph.drawn).not.toHaveBeenCalled()
+
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/mini-next' })
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next'))
+  })
+
+  it('does not say that the map is drawn while a file covers it', async () => {
+    localStorage.setItem('carbonide.tabs:/tmp/mini-next', JSON.stringify({ open: ['app/page.tsx'], active: 'app/page.tsx' }))
+    stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    expect(await screen.findByRole('button', { name: 'Pages', hidden: true })).not.toBeVisible()
+    const frame = (): Promise<unknown> => new Promise((resolve) => requestAnimationFrame(resolve))
+    for (let count = 0; count < 4; count += 1) {
+      await act(frame)
+    }
+    expect(screen.getByRole('tab', { name: /page\.tsx/ })).toHaveAttribute('aria-selected', 'true')
+    expect(window.carbonide.graph.drawn).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('tab', { name: 'map' }))
+    await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next'))
+  })
+
   it('keeps the map while another project is still opening', async () => {
     stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
     render(<ProductWindow />)
@@ -2604,6 +2639,43 @@ describe('ProductWindow', () => {
     await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
     expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
     expect(screen.queryByText(late)).not.toBeInTheDocument()
+  })
+
+  it('takes back that the map is late when the window has the newest one, but keeps other errors', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    const get = vi.fn().mockRejectedValue(new Error('Host request timed out'))
+    window.carbonide.graph.get = get
+    await openFolder(user)
+    const late = 'The map did not arrive in time. Carbonide tries again.'
+    expect(await screen.findByText(late)).toBeInTheDocument()
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(screen.queryByText(late)).not.toBeInTheDocument()
+    expect(get).toHaveBeenCalledOnce()
+
+    const failed = vi.mocked(window.carbonide.graph.onFailed).mock.calls[0]?.[0]
+    await act(async () => failed?.({ root: '/tmp/mini-next', error: 'The code could not be read.' }))
+    const isError = { selector: '.product-shell__error' }
+    expect(screen.getByText('The code could not be read.', isError)).toBeInTheDocument()
+    await act(async () => emitHeartbeat(4, SAMPLE_VERSION))
+    expect(screen.getByText('The code could not be read.', isError)).toBeInTheDocument()
+  })
+
+  it('reads only the saved positions again at a heartbeat when they could not be read', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    window.carbonide.layout.get = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('The layout file could not be read.'))
+      .mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
+    render(<ProductWindow />)
+    expect(await screen.findByText(/Saved positions could not be read/)).toBeInTheDocument()
+    const reads = vi.mocked(window.carbonide.graph.get).mock.calls.length
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(screen.queryByText(/Saved positions could not be read/)).not.toBeInTheDocument()
+    expect(window.carbonide.layout.get).toHaveBeenCalledTimes(2)
+    expect(window.carbonide.graph.get).toHaveBeenCalledTimes(reads)
   })
 
   it('does not flash Loading map on a heartbeat when the current project has no graph', async () => {

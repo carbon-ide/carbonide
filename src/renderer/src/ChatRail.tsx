@@ -61,6 +61,7 @@ import { shownMedia } from './transcriptText'
 import { UsageDialog } from './UsageDialog'
 import { Button, Checkbox, Dialog, Field, IconButton, Select, dialogJustClosed } from './ui'
 import { CaretDownIcon, CloseIcon, CopyIcon, FileIcon } from './ui/icons/Icon'
+import { hasOwnEscape } from './ui/overlay'
 
 function PermissionCard({
   ask,
@@ -885,9 +886,11 @@ export function useStopKey(stop: (() => void) | null, shortcut: string | null): 
       const isEscape = event.key === 'Escape'
       const pressed = shortcut === 'Escape' ? isEscape : isPressed(event, shortcut)
       const typing = isEscape && document.activeElement?.closest(TEXT_INPUT)
+      // Another shortcut means nothing else on the map, so it works there too.
+      const onMap = shortcut === 'Escape' && hasOwnEscape(document.activeElement)
       const forDialog = isBehindDialog() || (isEscape && dialogJustClosed())
       // A held key repeats, also after it closed a dialog.
-      if (!pressed || event.repeat || event.defaultPrevented || typing || forDialog) {
+      if (!pressed || event.repeat || event.defaultPrevented || typing || onMap || forDialog) {
         return
       }
       event.preventDefault()

@@ -38,9 +38,11 @@ export function createLoadLog(
   const start = now()
   let stepStart = start
   let written = start
-  const line = (text: string): void => write(`${MAP_LOG} ${text}`)
+  // The name of a folder can have control characters, which could clear the terminal or end the line.
+  const put = (text: string): void => write(text.replace(/[\p{Cc}\u2028\u2029]/gu, ' '))
+  const line = (text: string): void => put(`${MAP_LOG} ${text}`)
   if (!isReload) {
-    write(`${MAP_OPENING} ${name}`)
+    put(`${MAP_OPENING} ${name}`)
   }
   return {
     report(step, done, total) {

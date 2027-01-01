@@ -32,15 +32,31 @@ describe('createMapLog', () => {
 
   it('says once how long the window needed for the first map', () => {
     const { lines, clock, output, log } = setup()
-    log.drawn()
+    log.drawn('/shop')
     output.write('[map] Opening shop\n')
-    log.sent()
+    log.sent('/shop')
     clock.now = 1240
-    log.drawn()
-    log.drawn()
-    log.sent()
-    log.drawn()
+    log.drawn('/shop')
+    log.drawn('/shop')
+    log.sent('/shop')
+    log.drawn('/shop')
     expect(lines).toEqual(['[map] Opening shop', '[map] Shown in the window 1.2 s later'])
+  })
+
+  it('does not take the map of the project before for the one that is opening', () => {
+    const { lines, clock, output, log } = setup()
+    output.write('[map] Opening shop\n')
+    log.sent('/shop')
+    output.write('[map] Opening depot\n')
+    log.drawn('/shop')
+    clock.now = 1000
+    log.sent('/depot')
+    log.drawn('/shop')
+    expect(lines).toEqual(['[map] Opening shop', '[map] Opening depot'])
+    clock.now = 3000
+    log.drawn('/depot')
+    log.drawn('/depot')
+    expect(lines).toEqual(['[map] Opening shop', '[map] Opening depot', '[map] Shown in the window 2.0 s later'])
   })
 
   it('needs no output', () => {

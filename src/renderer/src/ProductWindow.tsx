@@ -77,6 +77,7 @@ import {
 } from './ui'
 import { isSameGraph, LAYOUT_VERSION, type GraphVersion } from '../../shared/graph'
 import { ChangesIcon, ChatIcon, FolderIcon, FolderOpenIcon, MagnifyingGlassIcon, MapIcon, PlusIcon } from './ui/icons/Icon'
+import { OWN_ESCAPE } from './ui/overlay'
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
@@ -99,6 +100,8 @@ const PALETTE_COMMAND = 'palette'
 
 const CHAT_BUSY =
   'The request for briefs was not sent, because this chat is busy. Ask again when its agent is done and no messages wait.'
+
+const MAP_LATE = 'The map did not arrive in time. Carbonide tries again.'
 
 const MAP_TAB = 'map'
 const SETTINGS_TAB = 'settings'
@@ -176,7 +179,9 @@ export function ProductWindow(): ReactElement {
   /** The view of the map in the open project. It stays when pages come or go, so the map does not change under the user. */
   const [wantedView, setWantedView] = useState<{ root: string; view: MapView } | null>(null)
   const switchTakesFocus = useRef(false)
-  /** The page that the panel leads to. */
+  /** The id of the page that is selected on the map. */
+  const [selectedPage, setSelectedPage] = useState<string | null>(null)
+  /** The page that was selected in the panel, for the map to show. */
   const [pageTarget, setPageTarget] = useState<{ page: string } | null>(null)
   const [mapTarget, setMapTarget] = useState<{ path: string; runId?: string } | null>(null)
   /** The files of a run that the map brings on screen together. */
@@ -244,10 +249,16 @@ export function ProductWindow(): ReactElement {
   }, [])
 
   const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
-  const pageCount = useMemo(() => (mapShown ? pageNodes(graph.graph).length : 0), [graph, mapShown])
+  const pageIds = useMemo(() => new Set(mapShown ? pageNodes(graph.graph).map(({ id }) => id) : []), [graph, mapShown])
+  const pageCount = pageIds.size
+  // A page that comes back later is not selected again.
+  if (mapShown && selectedPage !== null && !pageIds.has(selectedPage)) {
+    setSelectedPage(null)
+  }
   // A project without any code yet has no map, so its view is chosen with its first files.
   if (mapShown && graph.graph.nodes.length > 0 && wantedView?.root !== graph.root) {
     setWantedView({ root: graph.root, view: readMapView(graph.root) ?? defaultMapView(pageCount) })
+    setSelectedPage(null)
     setPageTarget(null)
   }
   const mapView: MapView = pageCount > 0 && wantedView?.root === graph?.root ? (wantedView?.view ?? 'files') : 'files'
@@ -265,6 +276,14 @@ export function ProductWindow(): ReactElement {
   }
   const bottomTab: ConsoleTab =
     wantedBottomTab === null ? (flowShown ? 'page' : 'terminal') : wantedBottomTab === 'page' && !flowShown ? 'terminal' : wantedBottomTab
+  const pageTabShown = flowShown && bottomTab === 'page'
+  /** The tab about the page comes to the front, but a panel that the user closed stays closed. */
+  const selectPage = useCallback((page: string | null): void => {
+    setSelectedPage(page)
+    if (page !== null) {
+      setBottomTab('page')
+    }
+  }, [])
   const skillsRoot = mapShown ? projectRoot : null
   const skills = useSkills(api?.skills, skillsRoot, currentProject, pushLine, setError, clearGitCheckError)
   const refreshSkills = skills.refresh
@@ -366,16 +385,20 @@ export function ProductWindow(): ReactElement {
     setAgentRuns(runs)
   }, [])
 
+  /** Another tab can cover the map, which is loaded behind it. */
+  const mapOnScreen = mapShown && tab === MAP_TAB
+
   useEffect(() => {
-    if (!api || !graph) {
+    // The map can arrive before the window knows which project is open, and waits for that.
+    if (!api || !graph || !mapOnScreen) {
       return undefined
     }
     // The browser paints after the first frame, so the second one comes when the map is on the screen.
     let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => api.graph.drawn())
+      frame = requestAnimationFrame(() => api.graph.drawn(graph.root))
     })
     return () => cancelAnimationFrame(frame)
-  }, [api, graph])
+  }, [api, graph, mapOnScreen])
 
   /** Shows the map of the host, or `known` when the window has it already. */
   const loadGraph = useCallback(
@@ -393,7 +416,7 @@ export function ProductWindow(): ReactElement {
         const nextGraph =
           known ??
           (await api.graph.get().catch(() => {
-            throw new Error('The map did not arrive in time. Carbonide tries again.')
+            throw new Error(MAP_LATE)
           }))
         const nextRoot = nextGraph?.root ?? openRoot
         let nextLayout: LayoutLoad = EMPTY_LAYOUT
@@ -493,6 +516,8 @@ export function ProductWindow(): ReactElement {
     const isNewest = version !== undefined && isSameGraph(current, version)
     if (isNewest && layoutRootRef.current === snapshot.root && (layoutReadyRef.current || !current)) {
       setGraphLoading(false)
+      // Nothing is tried again, because the window has the newest map. Other errors still count.
+      setGraphError((error) => (error === MAP_LATE ? null : error))
       return
     }
     // The map can be the newest one while its saved positions could not be read yet.
@@ -1553,6 +1578,8 @@ export function ProductWindow(): ReactElement {
               visible={tab === MAP_TAB && flowShown}
               viewSwitch={flowSwitch}
               target={pageTarget}
+              selected={selectedPage}
+              onSelect={selectPage}
               onOpenFile={openFile}
             />
           </div>
@@ -1862,6 +1889,14 @@ export function ProductWindow(): ReactElement {
             className={panelClass('bottom')}
             hidden={!bottom.open}
             style={{ height: bottom.size }}
+            {...(pageTabShown ? OWN_ESCAPE : {})}
+            onKeyDown={(event) => {
+              const hasModifier = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+              if (pageTabShown && event.key === 'Escape' && !hasModifier && !event.defaultPrevented) {
+                event.preventDefault()
+                selectPage(null)
+              }
+            }}
           >
             <Console
               label="Bottom panel"
@@ -1874,10 +1909,14 @@ export function ProductWindow(): ReactElement {
                 flowShown && shownGraph ? (
                   <PagePanel
                     graph={shownGraph}
-                    onShowPage={(page) => {
+                    briefs={shownBriefs}
+                    selected={selectedPage}
+                    onSelect={(page) => {
                       setTab(MAP_TAB)
+                      selectPage(page)
                       setPageTarget({ page })
                     }}
+                    onOpenFile={openFile}
                     onOpenLine={openMapLine}
                     onShowFiles={() => {
                       setTab(MAP_TAB)

@@ -64,6 +64,13 @@ describe('createLoadLog', () => {
     log.end({ error: 'The project graph could not be loaded in time.' })
     expect(lines[1]).toBe('[map] shop could not be read after 20.0 s: The project graph could not be loaded in time.')
   })
+
+  it('writes no control characters of a folder name or an error', () => {
+    const lines: string[] = []
+    const log = createLoadLog((line) => lines.push(line), { name: 'shop\u001b[2J\nold', isReload: false, now: () => 0 })
+    log.end({ error: 'No\r\u009bfile' })
+    expect(lines).toEqual(['[map] Opening shop [2J old', '[map] shop [2J old could not be read after 0.0 s: No  file'])
+  })
 })
 
 describe('the steps of a load', () => {
