@@ -144,6 +144,25 @@ describe('the pages flow', () => {
     }
   })
 
+  it('leaves the focus on the newest card when an older one is drawn late', async () => {
+    render(canvas())
+    await frames()
+    const user = userEvent.setup()
+    const late = card('/shop/[id]')
+    act(() => card('/shop').focus())
+    // As if it was off screen and not drawn yet.
+    late.removeAttribute('data-card')
+    await user.keyboard('{ArrowRight}')
+    expect(card('/shop')).toHaveFocus()
+    await user.keyboard('{ArrowLeft}')
+    const newest = document.activeElement
+    expect(newest).toHaveAttribute('data-card')
+    expect(newest).not.toBe(card('/shop'))
+    late.setAttribute('data-card', 'route:/shop/[id]')
+    await frames()
+    expect(newest).toHaveFocus()
+  })
+
   it('finds pages by their address', async () => {
     render(canvas())
     await frames()

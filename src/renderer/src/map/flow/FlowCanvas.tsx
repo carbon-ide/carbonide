@@ -153,15 +153,17 @@ function FlowCanvasInner({ snapshot, briefs, visible, viewSwitch, target, onOpen
     [getZoom, setCenter]
   )
 
-  /** A card that was off screen is drawn a moment after the view moved to it. */
+  const focusRetry = useRef(0)
+  /** A card that was off screen is drawn a moment after the view moved to it. Only the newest call gets the focus. */
   const focusCard = useCallback((id: string): void => {
+    cancelAnimationFrame(focusRetry.current)
     const attempt = (left: number): void => {
       const heads = flow.current?.querySelectorAll<HTMLElement>('[data-card]') ?? []
       const head = [...heads].find(({ dataset }) => dataset.card === id)
       if (head) {
         head.focus({ preventScroll: true })
       } else if (left > 0) {
-        requestAnimationFrame(() => attempt(left - 1))
+        focusRetry.current = requestAnimationFrame(() => attempt(left - 1))
       }
     }
     attempt(20)
