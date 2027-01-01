@@ -341,10 +341,23 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
     const forAction = (handler: CodeNode, action: string): CodeNode[] => {
       const all = functionNodeAt(handler)
       const own = new Set<ts.Node>()
-      const addCalls = (node: ts.Node): void => visit(node, (child) => void (ts.isCallExpression(child) && own.add(child)))
+      /** Whether the case sends a command or uses a model itself, next to what it calls. */
+      let worksHere = false
+      const addCalls = (node: ts.Node): void =>
+        visit(node, (child) => {
+          if (ts.isCallExpression(child)) {
+            own.add(child)
+          }
+          worksHere ||= ts.isNewExpression(child)
+            ? /Command$/.test(calledName(child.expression) ?? '')
+            : ts.isPropertyAccessExpression(child) && ts.isPropertyAccessExpression(child.expression) && child.expression.name.text === 'models'
+        })
       visit(all, (node) => {
         if (ts.isCaseClause(node) && nameOf(node.expression) === action) {
-          node.statements.forEach(addCalls)
+          // A case without statements goes on with the next one.
+          const { clauses } = node.parent
+          const next = clauses.slice(clauses.indexOf(node)).find(({ statements }) => statements.length > 0)
+          next?.statements.forEach(addCalls)
         } else if (
           ts.isIfStatement(node) &&
           ts.isBinaryExpression(node.expression) &&
@@ -363,7 +376,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
         if (!ts.isCallExpression(node)) {
           return
         }
-        const called = ts.isIdentifier(node.expression) ? calledBy(handler, node.expression.text) : null
+        const called = calledBy(handler, node.expression.getText())
         if (!own.has(node)) {
           if (called) helpers.add(called.id)
         } else if (called) {
@@ -374,12 +387,12 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       })
       const left = [...found.values()].filter(({ id }) => !helpers.has(id))
       if (left.length > 0) {
-        return left
+        return worksHere ? [handler, ...left] : left
       }
       // Two actions can share one function. When the case does more than that, its work can also be in the handler itself.
       return found.size === 0 || hasOthers ? [handler, ...found.values()] : [...found.values()]
     }
-    /** A function of the same file, or an imported one. */
+    /** A function of the same file, or an imported one, also as `bikes.create` from `import * as bikes`. */
     const calledBy = (handler: CodeNode, name: string): CodeNode | null => {
       const to = handler.code.uses.find(({ kind, text }) => kind === 'calls' && text === name)?.to
       const imported = to ? nodes.find(({ id, file, code: own }) => id === to && file !== null && own) : undefined

@@ -213,6 +213,37 @@ describe('cloud functions and queues of AWS Amplify', () => {
       'startMove requests move -> amplify/functions/data/handler.ts handler',
       'startMove requests move -> amplify/functions/data/handler.ts respond'
     ])
+    // The same when a helper is left that no other case calls.
+    for (const work of ['await client.models.Bike.delete(event)', 'await client.send(new DeleteCommand(event))']) {
+      expect(withCases(`    case 'move': assertAdmin(event); ${work}; return respond(200)`, list)).toEqual([
+        'startMove requests move -> amplify/functions/data/handler.ts assertAdmin',
+        'startMove requests move -> amplify/functions/data/handler.ts handler'
+      ])
+    }
+    // A case without statements runs those of the next one.
+    expect(withCases("    case 'move':", "    case 'copy': return move(event)", list)).toEqual([
+      'startMove requests move -> amplify/functions/data/handler.ts move'
+    ])
+  })
+
+  it('finds what an action calls through the name of a whole file', () => {
+    const files = {
+      ...AMPLIFY,
+      'amplify/functions/data/handler.ts': [
+        "import * as bikes from './bikes'",
+        'export const handler = async (event) => {',
+        '  switch (event.action) {',
+        "    case 'move': return bikes.move(event)",
+        "    case 'list': return bikes.list(event)",
+        '  }',
+        '}'
+      ],
+      'amplify/functions/data/bikes.ts': ['export async function move(event) {}', 'export async function list(event) {}']
+    }
+    expect(waysOf(graphOf(files))).toEqual([
+      'listAll requests list -> amplify/functions/data/bikes.ts list',
+      'startMove requests move -> amplify/functions/data/bikes.ts move'
+    ])
   })
 
   it('finds what an action does in another file', () => {
