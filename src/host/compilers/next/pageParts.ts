@@ -579,10 +579,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const next: Run = isLater ? { ...MADE, when: 'later' } : isHook ? { ...MADE, when: 'unknown', attribute: last } : run
       // A hook runs them when it needs them, so its own result says nothing about theirs.
       const ofCall = isHook || isLater ? 'waited' : waitFrom(outside.waitOfHanded(call, callee, env), run.wait)
-      if (ofCall === 'no' && outside.isOnlyKept(call, callee, env)) {
-        // Nothing runs the functions of `tasks.push(removeFirst)` when nothing runs the list.
-        return
-      }
+      const isKept = ofCall === 'no' && outside.isOnlyKept(call, callee, env)
       for (const argument of call.arguments) {
         const inner = ts.isSpreadElement(argument) ? argument.expression : argument
         const value = reader.evaluate(inner, env)
@@ -590,8 +587,13 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         // `uniq(dates.map(formatDate))` gets a list that is already made.
         const waited = new Set(outside.isMade(inner, env) ? [] : waitedIn(value).map(({ node }) => node))
         // The names in `mutate(bike, { onSuccess: close })` tell which functions count.
-        const wait = optionsOf(value).some(({ is }) => is === 'object') ? 'waited' : ofCall
+        const isObject = optionsOf(value).some(({ is }) => is === 'object')
+        const wait = isObject ? 'waited' : ofCall
         for (const fn of runBy(inner, env, run.when === 'event')) {
+          if (isKept && !(isObject && waited.has(fn.node))) {
+            // Nothing runs `tasks.push(removeFirst)` when nothing runs the list, but a hook that gets it runs `{ queryFn: load }`.
+            continue
+          }
           // `handleSubmit(save)` and `mutate(bike, { onSuccess: close })` run them for the event.
           runFunction(fn, null, [], next, {
             at: placeOf(inner),

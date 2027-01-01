@@ -1360,6 +1360,37 @@ describe('what a page does', () => {
     expect(read(body, { ...RIDES, ...files }, ["import { start } from '@/lib/started'"]).parts).toEqual(['does start'])
   })
 
+  it.each([
+    ['in a hook', 'const rides = useRides(ids)'],
+    ['in a helper', 'const rides = useQueries({ queries: rideQueries(ids) })']
+  ])('reads with queries that push collects for a hook %s', (_, code) => {
+    const files = {
+      'lib/use-rides.ts': [
+        "import { useQueries } from '@tanstack/react-query'",
+        "import { getRide } from './rides'",
+        'export function rideQueries(ids) {',
+        '  const queries = []',
+        "  for (const id of ids) queries.push({ queryKey: ['ride', id], queryFn: () => getRide(id) })",
+        '  return queries',
+        '}',
+        'export function useRides(ids) {',
+        '  const queries = []',
+        "  for (const id of ids) queries.push({ queryKey: ['ride', id], queryFn: () => getRide(id) })",
+        '  return useQueries({ queries })',
+        '}'
+      ]
+    }
+    const [inComponent, top] = component('Rides', [
+      "import { useQueries } from '@tanstack/react-query'",
+      "import { rideQueries, useRides } from '@/lib/use-rides'",
+      'export function Rides({ ids }) {',
+      `  ${code}`,
+      '  return <p>{rides.length}</p>',
+      '}'
+    ])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files, ...inComponent }, top).parts).toEqual(['reads getRide', 'shows Rides'])
+  })
+
   it('has no part for columns that code only reads in groups', () => {
     const files = {
       'lib/groups.ts': [
