@@ -1,5 +1,5 @@
 import * as ts from 'typescript'
-import { hasServerDirective, unwrap } from '../../graph/uses'
+import { hasServerDirective, isFunctionLiteral, unwrap } from '../../graph/uses'
 import {
   declaresName,
   fixedText,
@@ -71,6 +71,8 @@ const RUNS_FOR_EFFECT =
   /^(forEach|then|catch|finally|setTimeout|setInterval|setImmediate|queueMicrotask|requestIdleCallback|requestAnimationFrame)$/
 /** Calls that wait for promises and run no function that they get. */
 export const WAITS_FOR_ALL = /^Promise\.(all|allSettled|race|any)$/
+/** Methods of databases that run a list of queries, as in `prisma.$transaction(ids.map((id) => prisma.ride.delete(…)))`. */
+const RUNS_QUERIES = /\.(\$transaction|batch)$/
 /** At most so many calls are followed to tell what one function does. */
 const MAX_REACHED = 400
 const MAX_STEPS = 12
@@ -102,8 +104,7 @@ export function createOutside(
   const known = new Map<Env, Own>()
 
   /** What a call that runs no function of the project does. Null when it stays inside of the app. */
-  function directOf(call: CallNode, env: Env): Direct | null {
-    const wait = waitOf(call)
+  function directOf(call: CallNode, env: Env, wait = waitOf(call)): Direct | null {
     const callee = unwrap(ts.isCallExpression(call) ? call.expression : call.tag)
     if (isPartOfChain(call)) {
       // `db.insert(bikes)` in `db.insert(bikes).values(bike)`. The last call says it all.
@@ -262,8 +263,10 @@ export function createOutside(
 
   function readOwn(fn: FunctionValue, env: Env, own: Own): void {
     const { body } = fn.node
-    const open: ts.Node[] = body ? [body] : []
-    for (let node = open.pop(); node; node = open.pop()) {
+    /** `outer` tells how the result of the function is waited for that the code stands in. */
+    const open: Array<{ node: ts.Node; outer: Wait }> = body ? [{ node: body, outer: 'returned' }] : []
+    for (let next = open.pop(); next; next = open.pop()) {
+      const { node, outer } = next
       if (ts.isTypeNode(node) || hasServerDirective(node)) {
         continue
       }
@@ -273,20 +276,27 @@ export function createOutside(
           ? [node.thenStatement, node.elseStatement]
           : [node.whenTrue, node.whenFalse]
         const truth = truthOf(reader.evaluate(condition, env))
-        open.push(condition, ...(truth === false ? [] : [yes]), ...(truth === true || !no ? [] : [no]))
+        const read = [condition, ...(truth === false ? [] : [yes]), ...(truth === true || !no ? [] : [no])]
+        open.push(...read.map((inner) => ({ node: inner, outer })))
         continue
       }
       if (ts.isCallExpression(node) || ts.isTaggedTemplateExpression(node)) {
-        readCall(node, env, own)
+        readCall(node, env, own, outer)
       }
+      const written = ts.isCallExpression(node) ? node.arguments.filter((argument) => isFunctionLiteral(unwrap(argument))) : []
+      // The call that gets an arrow function decides what happens with its result, as in `ids.forEach((id) => remove(id))`.
+      const inner =
+        ts.isCallExpression(node) && written.length > 0
+          ? waitFrom(waitOfHanded(node, unwrap(node.expression), env), outer)
+          : outer
       ts.forEachChild(node, (child) => {
-        open.push(child)
+        open.push({ node: child, outer: written.some((argument) => argument === child) ? inner : outer })
       })
     }
   }
 
-  function readCall(call: CallNode, env: Env, own: Own): void {
-    const wait = waitOf(call)
+  function readCall(call: CallNode, env: Env, own: Own, outer: Wait): void {
+    const wait = waitFrom(waitOf(call), outer)
     const callee = unwrap(ts.isCallExpression(call) ? call.expression : call.tag)
     const called = calledBy(callee, env, false)
     if (called.length > 0) {
@@ -294,7 +304,7 @@ export function createOutside(
       called.forEach((fn) => own.calls.push({ fn, args, wait }))
       return
     }
-    const direct = directOf(call, env)
+    const direct = directOf(call, env, wait)
     if (direct?.isReturned) {
       own.returned.push({ reach: direct.reach, wait })
     } else if (direct) {
@@ -310,7 +320,7 @@ export function createOutside(
     for (const argument of call.arguments) {
       const inner = unwrap(ts.isSpreadElement(argument) ? argument.expression : argument)
       if ((ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)) && !isMade(inner, env)) {
-        const handed = waitOfHanded(call, callee, env)
+        const handed = waitFrom(waitOfHanded(call, callee, env), outer)
         functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
       }
     }
@@ -441,7 +451,9 @@ function isWaiting(wait: Wait): wait is 'all' | 'waited' {
 }
 
 /** How code waits for a result in a function, when `outer` tells how the result of that function is waited for. */
-export function waitFrom(wait: Wait, outer: Waiting): Waiting {
+export function waitFrom(wait: Wait, outer: Waiting): Waiting
+export function waitFrom(wait: Wait, outer: Wait): Wait
+export function waitFrom(wait: Wait, outer: Wait): Wait {
   if (wait === 'returned') {
     return outer
   }
@@ -580,7 +592,7 @@ export function waitOf(call: ts.Node, isName = false): Wait {
     }
     if (ts.isCallExpression(parent) && parent.expression !== node) {
       const callee = parent.expression.getText()
-      return WAITS_FOR_ALL.test(callee) ? 'all' : /^(Promise\.resolve|use|React\.use)$/.test(callee) ? 'waited' : 'no'
+      return WAITS_FOR_ALL.test(callee) || RUNS_QUERIES.test(callee) ? 'all' : /^(Promise\.resolve|use|React\.use)$/.test(callee) ? 'waited' : 'no'
     }
     const isBody = ts.isArrowFunction(parent) && parent.body === node
     if (!isBody && !ts.isReturnStatement(parent)) {

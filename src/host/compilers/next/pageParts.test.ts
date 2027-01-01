@@ -198,6 +198,32 @@ describe('what a page reads', () => {
     expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
+  it.each([
+    ['a list of values', ["const { data } = useQuery({ queryFn: async () => toRows(await getRides()) })"], ['unclear getRides: handed over']],
+    ['a list of values in Promise.all', ['const rows = await Promise.all(toRows(params.rides))'], ['reads toRows']],
+    ['lists in a list', ['const rides = await getAll(params.groups)'], ['reads getAll']],
+    ['a call that is waited for', ['const rides = await getSafely()'], ['reads getSafely']],
+    ['a limit for each entry', ['const rides = await getSlowly(params.ids)'], ['reads getSlowly']]
+  ])('depend on who gets what an arrow function in a function gives back: %s', (_, body, parts) => {
+    const files = {
+      'lib/rows.ts': [
+        "import retry from 'p-retry'",
+        "import pLimit from 'p-limit'",
+        "import { z } from 'zod'",
+        "import { getRide, getRides } from './rides'",
+        'const schema = z.object({})',
+        'const limit = pLimit(2)',
+        'const parseRide = (ride) => schema.parse(ride)',
+        'export const toRows = (rides) => rides.map((ride) => parseRide(ride))',
+        'export const getAll = (groups) => Promise.all(groups.flatMap((group) => group.ids.map(getRide)))',
+        'export const getSafely = () => retry(() => getRides())',
+        'export const getSlowly = (ids) => Promise.all(ids.map((id) => limit(() => getRide(id))))'
+      ]
+    }
+    const top = [...RIDES_TOP, "import { useQuery } from '@tanstack/react-query'", "import { getAll, getSafely, getSlowly, toRows } from '@/lib/rows'"]
+    expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
+  })
+
   it('are no formatters that an element gets', () => {
     const body = ['return <><Chart format={(date) => formatDate(date)} /><Chart format={formatDate} /></>']
     expect(read(body, RIDES, [...RIDES_TOP, "import { Chart } from 'charts'"]).parts).toEqual([])
@@ -299,11 +325,22 @@ describe('what a page does', () => {
     ['by name', 'params.ids.forEach(removeRide)', 'does removeRide'],
     ['in an arrow function', 'params.ids.forEach((id) => removeRide(id))', 'does removeRide'],
     ['in a list that is spread', 'await Promise.all([...params.ids.map(removeRide)])', 'does removeRide'],
-    ['in a function of the project', 'removeAll(params.ids)', 'does removeAll']
+    ['in a function of the project', 'removeAll(params.ids)', 'does removeAll'],
+    ['in an arrow function in a function of the project', 'removeEach(params.ids)', 'does removeEach'],
+    ['in a transaction in a function of the project', 'await removeTogether(params.ids)', 'does removeTogether']
   ])('has a function that runs for each entry of a list: %s', (_, code, part) => {
-    const files = { 'lib/all.ts': ["import { removeRide } from './rides'", 'export function removeAll(ids) { ids.forEach(removeRide) }'] }
+    const files = {
+      'lib/all.ts': [
+        "import { PrismaClient } from '@prisma/client'",
+        "import { removeRide } from './rides'",
+        'const prisma = new PrismaClient()',
+        'export function removeAll(ids) { ids.forEach(removeRide) }',
+        'export function removeEach(ids) { ids.forEach((id) => removeRide(id)) }',
+        'export const removeTogether = (ids) => prisma.$transaction(ids.map((id) => prisma.ride.delete({ where: { id } })))'
+      ]
+    }
     const body = [`const remove = async () => { ${code}; close() }`, 'return <button onClick={remove}>Remove</button>']
-    expect(read(body, { ...RIDES, ...files }, [...RIDES_TOP, "import { removeAll } from '@/lib/all'"]).parts).toEqual([part])
+    expect(read(body, { ...RIDES, ...files }, [...RIDES_TOP, "import { removeAll, removeEach, removeTogether } from '@/lib/all'"]).parts).toEqual([part])
   })
 
   it.each([
