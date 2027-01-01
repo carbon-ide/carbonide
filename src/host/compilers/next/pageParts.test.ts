@@ -1153,23 +1153,33 @@ describe('what a page does', () => {
     ['by a name that gets each of them', 'let task; while ((task = tasks.shift())) await task()'],
     ['in batches of a package', 'for (const batch of chunk(tasks, 5)) await Promise.all(batch.map((task) => task()))'],
     ['in batches of a package, in a loop', 'for (const batch of chunk(tasks, 5)) for (const task of batch) await task()'],
-    ['in batches of a package, with a name', 'const batches = chunk(tasks, 5); for (const batch of batches) await Promise.all(batch.map((task) => task()))']
+    ['in batches of a package, with a name', 'const batches = chunk(tasks, 5); for (const batch of batches) await Promise.all(batch.map((task) => task()))'],
+    ['in batches of the project', 'for (const batch of chunkOf(tasks, 5)) await Promise.all(batch.map((task) => task()))'],
+    ['in batches of the project, with a name', 'const batches = chunkOf(tasks, 5); for (const batch of batches) await Promise.all(batch.map((task) => task()))']
   ])('has arrow functions in push that code runs %s', (_, code) => {
     const lines = ['const tasks = []', 'for (const id of ids) tasks.push(() => removeRide(id))', code]
     const files = {
-      'lib/batches.ts': ["import { chunk } from 'lodash'", "import { removeRide } from './rides'", 'export async function removeAll(ids) {', ...lines, '}']
+      'lib/chunk.ts': [
+        'export function chunkOf(list, size) {',
+        '  const chunks = []',
+        '  for (let start = 0; start < list.length; start += size) chunks.push(list.slice(start, start + size))',
+        '  return chunks',
+        '}'
+      ],
+      'lib/batches.ts': ["import { chunk } from 'lodash'", "import { chunkOf } from './chunk'", "import { removeRide } from './rides'", 'export async function removeAll(ids) {', ...lines, '}']
     }
     const page = ['return <button onClick={() => removeAll(params.ids)}>Go</button>']
     expect(read(page, { ...RIDES, ...files }, ["import { removeAll } from '@/lib/batches'"]).parts).toEqual(['does removeAll'])
     const [inComponent, top] = component('Rides', [
       ...RIDES_TOP,
       "import { chunk } from 'lodash'",
+      "import { chunkOf } from '@/lib/chunk'",
       'export function Rides({ ids }) {',
       `  async function removeAll() { ${lines.join('; ')} }`,
       '  return <button onClick={removeAll}>Remove</button>',
       '}'
     ])
-    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...inComponent }, top).parts).toEqual(['shows Rides', 'does removeRide'])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files, ...inComponent }, top).parts).toEqual(['shows Rides', 'does removeRide'])
   })
 
   it.each([

@@ -621,15 +621,18 @@ export function createOutside(
     }
     let found: Wait = 'no'
     const take = (taker: ts.CallExpression | null, lists: ReadonlySet<ts.Node>, isInside: boolean): void => {
-      if (taker && canRunList(taker, lists, isTask, env)) {
-        const outer = outermostCall(taker)
-        const named = passedOn(outer).parent
-        const results = [outer, ...(ts.isVariableDeclaration(named) ? usesOf(named) : [])]
-        if (results.some((result) => runsEntry(result, env, { seen: new Set(), isTask }))) {
-          // `for (const batch of chunk(tasks, 5)) await Promise.all(batch.map((task) => task()))`
-          found = strongest(found, 'waited')
-          return
-        }
+      const canRun = taker !== null && canRunList(taker, lists, isTask, env)
+      if (!taker || !(canRun || isTask)) {
+        return
+      }
+      const outer = outermostCall(taker)
+      const named = passedOn(outer).parent
+      const results = [outer, ...(ts.isVariableDeclaration(named) ? usesOf(named) : [])]
+      if (results.some((result) => runsEntry(result, env, { seen: new Set(), isTask }))) {
+        // `for (const batch of chunk(tasks, 5)) await Promise.all(batch.map((task) => task()))`, also with a `chunk` of the
+        // project, which only cuts the list.
+        found = strongest(found, 'waited')
+      } else if (canRun) {
         // What a callback such as the one of `startTransition` gives back says nothing about the function around it.
         found = strongest(found, isResultUsed(outer) && !isInside ? waitOf(outer) : 'waited')
       }
