@@ -264,6 +264,22 @@ describe('a changed project', () => {
 })
 
 describe('a saved map that cannot be used', () => {
+  it('without files is read anew, so a project that has code by now is not shown as empty', async () => {
+    rmSync(root, { recursive: true })
+    mkdirSync(join(root, '.git'), { recursive: true })
+    const first = await open()
+    expect(first.graphs[0]!.graph.nodes).toEqual([])
+    await vi.waitFor(() => expect(savedAt()).toHaveLength(1), 15_000)
+    await first.host.stop()
+
+    write('package.json', '{ "dependencies": { "next": "16.0.0" } }')
+    mkdirSync(join(root, 'app'))
+    write('app/page.tsx', 'export default function Page() { return null }\n')
+    const { graphs } = await open()
+    expect(has(graphs[0], 'file:app/page.tsx')).toBe(true)
+    expect(graphs[0]).not.toHaveProperty('outdated')
+  })
+
   it('of another Carbonide version is read anew', async () => {
     await openFirst()
     const { graphs, lines } = await open({ version: '2' })

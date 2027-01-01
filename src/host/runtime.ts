@@ -469,7 +469,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     return (files) => {
       const saved = maps.read(canonicalRoot(root))
-      if (!saved) {
+      // An empty map would say that the project has no code, and without code a full read takes no time.
+      if (!saved || saved.graph.nodes.length === 0) {
         return null
       }
       const paths = new Set([...files.keys(), ...saved.files.keys()])
