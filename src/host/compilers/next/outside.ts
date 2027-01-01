@@ -64,6 +64,8 @@ const SQL_READS = /^\s*(select\b[^]*\bfrom\b|with\s+\S+\s+as\b)/i
  * `forEach` is none of them, because nobody can wait for it: it only runs its callback for what that does.
  */
 const LIST_METHODS = /^(map|flatMap|filter|find|findIndex|findLast|some|every|sort|toSorted|reduce|reduceRight)$/
+/** Methods of lists that give a new list with the same promises in it. */
+const SAME_ENTRIES = /^(filter|slice|concat|reverse|toReversed|flat)$/
 /** Calls that run their callback for what it does, also when something uses what they give back, such as a timer. */
 const RUNS_FOR_EFFECT =
   /^(forEach|then|catch|finally|setTimeout|setInterval|setImmediate|queueMicrotask|requestIdleCallback|requestAnimationFrame)$/
@@ -321,7 +323,7 @@ export function createOutside(
   function waitOfHanded(call: ts.CallExpression, callee: ts.Expression, env: Env): Wait {
     const name = namesOf(callee).at(-1) ?? ''
     if (isListCall(callee)) {
-      return waitOfEntries(name, waitOf(call))
+      return waitOfEntries(name, call)
     }
     if (isStateSetter(callee, env)) {
       return 'no'
@@ -436,20 +438,45 @@ export function isListCall(callee: ts.Expression): boolean {
 }
 
 /** How code waits for what the callback of such a call gives back. */
-function waitOfEntries(name: string, wait: Wait): Wait {
+function waitOfEntries(name: string, call: ts.CallExpression): Wait {
   switch (name) {
     case 'map':
     case 'from':
-      return entryWait(wait)
+      return waitOfEntry(call)
     case 'flatMap':
-      // Its callback can give back a promise or a list of them.
-      return wait === 'all' ? 'all' : entryWait(wait)
+      return waitOfFlat(waitOf(call))
     case 'reduce':
     case 'reduceRight':
-      return wait
+      return waitOf(call)
     default:
       return 'no'
   }
+}
+
+/** How code waits for an entry of a list, also behind methods as in `ids.map(getRide).filter(Boolean)`. */
+function waitOfEntry(list: ts.Node, isName = false): Wait {
+  let node = list
+  for (let next = sameEntriesOf(node); next; next = sameEntriesOf(node)) {
+    if (next.name === 'flat') {
+      return waitOfFlat(waitOf(next.call, isName))
+    }
+    node = next.call
+  }
+  return entryWait(waitOf(node, isName))
+}
+
+/** The same for what goes into a flat list. It can be a promise or a list of them. */
+function waitOfFlat(list: Wait): Wait {
+  return list === 'all' ? 'all' : entryWait(list)
+}
+
+/** The call of a method on a list that gives a new list with the same promises. */
+function sameEntriesOf({ parent }: ts.Node): { name: string; call: ts.CallExpression } | null {
+  if (!ts.isPropertyAccessExpression(parent) || !SAME_ENTRIES.test(parent.name.text)) {
+    return null
+  }
+  const call = parent.parent
+  return ts.isCallExpression(call) && call.expression === parent ? { name: parent.name.text, call } : null
 }
 
 /** What the code does with the value of a variable later on. */
@@ -511,11 +538,22 @@ export function waitOf(call: ts.Node, isName = false): Wait {
       continue
     }
     if (ts.isPropertyAccessExpression(parent)) {
+      const same = sameEntriesOf(node)
+      if (same) {
+        // An `await` of the new list does not wait for the promises in it.
+        const wait = waitOf(same.call, isName)
+        return wait === 'waited' ? 'no' : wait
+      }
       const isThen = /^(then|catch|finally)$/.test(parent.name.text)
       return isThen && ts.isCallExpression(parent.parent) ? 'waited' : 'no'
     }
+    if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) {
+      // The entries of `...ids.map(getRide)` are entries of the new list.
+      const wait = waitOf(parent.parent, isName)
+      return wait === 'waited' ? 'no' : wait
+    }
     if (ts.isArrayLiteralExpression(parent)) {
-      return entryWait(waitOf(parent, isName))
+      return waitOfEntry(parent, isName)
     }
     if (ts.isCallExpression(parent) && parent.expression !== node) {
       const callee = parent.expression.getText()

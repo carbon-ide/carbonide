@@ -151,7 +151,13 @@ describe('what a page reads', () => {
       ['const rides = await Promise.all(params.groups.flatMap((group) => group.ids.map(getRide)))'],
       ['reads getRide']
     ],
-    ['a list that queryFn gives back', ["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map((ride) => formatDate(ride)) } })"], []],
+    ['a list that is spread', ['const all = await Promise.all([getBike(1), ...params.ids.map(getRide)])'], ['reads getBike', 'reads getRide']],
+    ['a list that is made flat', ['const all = await Promise.all(params.groups.map((group) => group.ids.map(getRide)).flat())'], ['reads getRide']],
+    ['a list that is filtered', ['const all = await Promise.all(params.ids.map(getRide).filter(Boolean))'], ['reads getRide']],
+    ['a list that is kept and filtered', ['const rides = params.ids.map(getRide)', 'const all = await Promise.all(rides.filter(Boolean))'], ['reads getRide']],
+    ['a list that is spread without waiting', ['const all = [...params.dates.map(formatDate)]'], []],
+    ['a list that is filtered without its entries', ['const load = async () => params.dates.map(formatDate).filter(Boolean)', 'const all = await load()'], []],
+    ['a list that queryFn gives back',["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map((ride) => formatDate(ride)) } })"], []],
     ['a list by name that queryFn gives back', ["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map(formatDate) } })"], []],
     ['a list that then gives back', ['const dates = await getRides().then((rides) => rides.map(formatDate))'], ['reads getRides']],
     ['another list', ['const dates = params.dates.map((date) => formatDate(date))'], []],
@@ -279,10 +285,11 @@ describe('what a page does', () => {
   it.each([
     ['by name', 'params.ids.forEach(removeRide)', 'does removeRide'],
     ['in an arrow function', 'params.ids.forEach((id) => removeRide(id))', 'does removeRide'],
+    ['in a list that is spread', 'await Promise.all([...params.ids.map(removeRide)])', 'does removeRide'],
     ['in a function of the project', 'removeAll(params.ids)', 'does removeAll']
   ])('has a function that runs for each entry of a list: %s', (_, code, part) => {
     const files = { 'lib/all.ts': ["import { removeRide } from './rides'", 'export function removeAll(ids) { ids.forEach(removeRide) }'] }
-    const body = [`const remove = () => { ${code}; close() }`, 'return <button onClick={remove}>Remove</button>']
+    const body = [`const remove = async () => { ${code}; close() }`, 'return <button onClick={remove}>Remove</button>']
     expect(read(body, { ...RIDES, ...files }, [...RIDES_TOP, "import { removeAll } from '@/lib/all'"]).parts).toEqual([part])
   })
 
