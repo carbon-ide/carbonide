@@ -17,6 +17,7 @@ import {
   type TextPart,
   type Value
 } from '../../graph/values'
+import { nameInObject } from './elements'
 
 /** What code gets from outside of the project, or changes there. */
 export type Reach = { loads: boolean; sends: boolean; maySend: boolean }
@@ -1578,10 +1579,10 @@ function usesWithCallbacks(declaration: ts.VariableDeclaration): readonly ts.Ide
   return uses
 }
 
-/** Whether a function has a name or stands in a call, so the code around it can run it. */
+/** Whether a function has a name, also in an object of the file, or stands in a call, so the code around it can run it. */
 function canRunHere(fn: ts.Node): boolean {
   const { parent } = passedOn(fn)
-  return ts.isFunctionDeclaration(fn) || ts.isCallExpression(parent) || ts.isVariableDeclaration(parent)
+  return ts.isFunctionDeclaration(fn) || ts.isCallExpression(parent) || ts.isVariableDeclaration(parent) || nameInObject(fn) !== ''
 }
 
 /** The outermost expression that has the same value, or can have it, as `(ride as Ride) ?? null` for `ride`. */

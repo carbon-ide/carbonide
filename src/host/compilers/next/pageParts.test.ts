@@ -1168,6 +1168,21 @@ describe('what a page does', () => {
     expect(read(body, { ...RIDES, ...files }, ["import { run } from '@/lib/queue'"]).parts).toEqual(parts)
   })
 
+  it.each([
+    ['arrow functions', 'flush: async () => { for (const task of tasks) await task() }'],
+    ['methods', 'async flush() { for (const task of tasks) await task() }']
+  ])('has functions in a list of the file that an object of the file runs: %s', (_, flush) => {
+    const files = {
+      'lib/removals.ts': [
+        "import { removeRide } from './rides'",
+        'const tasks = []',
+        `export const removals = { add: (id) => { tasks.push(() => removeRide(id)) }, ${flush} }`
+      ]
+    }
+    const body = ['return <button onClick={() => { removals.add(params.id); removals.flush() }}>Go</button>']
+    expect(read(body, { ...RIDES, ...files }, ["import { removals } from '@/lib/removals'"]).parts).toEqual(['does add'])
+  })
+
   it('has no part for columns that code only reads in groups', () => {
     const files = {
       'lib/groups.ts': [
