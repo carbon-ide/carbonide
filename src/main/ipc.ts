@@ -91,14 +91,15 @@ export type IpcContext = {
 }
 
 export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
-  try {
-    if ((await context.host.getProject()).root === root) {
-      return true
-    }
-  } catch {
-    // A host that cannot say what is open still leaves recent projects readable.
+  // The host comes second, because a full read of the project can keep it busy for seconds.
+  if (readSettings(context.userDataDir).recentProjects.includes(root)) {
+    return true
   }
-  return readSettings(context.userDataDir).recentProjects.includes(root)
+  try {
+    return (await context.host.getProject()).root === root
+  } catch {
+    return false
+  }
 }
 
 function fail(error: string): ProjectOpenResult {
