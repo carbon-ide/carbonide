@@ -67,6 +67,19 @@ describe('what a page reads', () => {
     ])
   })
 
+  it.each([
+    ['Promise.all', ['const rides = getRides()', 'const ride = getRide(1)', 'const [all, one] = await Promise.all([rides, ride])', 'return <p>{all.length}{one.name}</p>']],
+    ['await', ['const rides = getRides()', 'const ride = getRide(1)', 'return <p>{(await rides).length}{(await ride).name}</p>']],
+    ['a list', ['const both = [getRides(), getRide(1)]', 'const [all, one] = await Promise.all(both)', 'return <p>{all.length}{one.name}</p>']]
+  ])('are also found when the page waits for the promise later: %s', (_, body) => {
+    expect(read(body, RIDES, RIDES_TOP).parts).toEqual(['reads getRides', 'reads getRide'])
+  })
+
+  it('are not found by another constant with the same name', () => {
+    const body = ['const date = formatDate(params.date)', 'if (params.id) { const date = getBike(1); await date }', 'return <p>{date}</p>']
+    expect(read(body, RIDES, RIDES_TOP).parts).toEqual(['reads getBike'])
+  })
+
   it('are found quickly behind a function that gives back itself in many places', () => {
     const names = ['data', 'items', 'result', 'rows', 'entries', 'page', 'body', 'value']
     const files = {

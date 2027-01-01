@@ -1,6 +1,7 @@
 import * as ts from 'typescript'
 import { hasServerDirective, unwrap } from '../../graph/uses'
 import {
+  declaresName,
   fixedText,
   functionsIn,
   KEEPS_FUNCTIONS,
@@ -351,13 +352,50 @@ export function createOutside(
   return { directOf, calledBy, reachOf }
 }
 
-/** What code does with the result of a call: it waits for it, it gives it back, or neither. */
-export function waitOf(call: ts.Node): Wait {
+/** Whether the code waits for the value of a constant later on. */
+const waitedLater = new WeakMap<ts.VariableDeclaration, boolean>()
+
+/** Whether a function waits for a constant that it made before, as in `const bikes = getBikes()` and then `await bikes`. */
+function isWaitedLater(declaration: ts.VariableDeclaration): boolean {
+  const { name, parent: list } = declaration
+  if (!ts.isIdentifier(name) || !(list.flags & ts.NodeFlags.Const) || !ts.isVariableStatement(list.parent)) {
+    return false
+  }
+  const scope = list.parent.parent
+  if (ts.isSourceFile(scope)) {
+    return false
+  }
+  let found = waitedLater.get(declaration)
+  if (found === undefined) {
+    found = false
+    const open: ts.Node[] = [scope]
+    for (let node = open.pop(); node && !found; node = open.pop()) {
+      if (ts.isIdentifier(node)) {
+        found = node.text === name.text && node !== name && waitOf(node, true) === 'waited'
+      } else if (!ts.isFunctionLike(node) && (node === scope || !declaresName(node, name.text))) {
+        ts.forEachChild(node, (child) => {
+          open.push(child)
+        })
+      }
+    }
+    waitedLater.set(declaration, found)
+  }
+  return found
+}
+
+/**
+ * What code does with the result of a call: it waits for it, it gives it back, or neither. With `isName`, it is the name of
+ * a constant, and only an `await` or a call that waits for it counts.
+ */
+export function waitOf(call: ts.Node, isName = false): Wait {
   let node = call
   for (;;) {
     const { parent } = node
     if (ts.isAwaitExpression(parent)) {
       return 'waited'
+    }
+    if (ts.isVariableDeclaration(parent)) {
+      return !isName && isWaitedLater(parent) ? 'waited' : 'no'
     }
     const isBranch =
       (ts.isConditionalExpression(parent) && parent.condition !== node) || (ts.isBinaryExpression(parent) && isChoice(parent))
@@ -377,7 +415,7 @@ export function waitOf(call: ts.Node): Wait {
       return /^(Promise\.(all|allSettled|race|any|resolve)|use|React\.use)$/.test(parent.expression.getText()) ? 'waited' : 'no'
     }
     const isBody = ts.isArrowFunction(parent) && parent.body === node
-    if (!isBody && !ts.isReturnStatement(parent)) {
+    if (isName || (!isBody && !ts.isReturnStatement(parent))) {
       return 'no'
     }
     let around: ts.Node = parent
