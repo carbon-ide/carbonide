@@ -1332,7 +1332,12 @@ describe('what a page does', () => {
     ['cells that a function collects and gives back', '', '{pushedCellsOf(params.ride, params.fields)}', []],
     ['cells in pairs', 'const columns = columnsOf(params.fields); const cells = Object.fromEntries(columns.map((column) => [column.id, column.cell(params.ride)]))', '{cells.day}', []],
     ['cells in pairs of flatMap', 'const cells = columnsOf(params.fields).flatMap((column) => [column.id, column.cell(params.ride)])', '{cells.length}', []],
-    ['requests that a function collects and gives back', 'const rides = await Promise.all(pushedLoadsOf(params.ids))', '{rides.length}', ['reads pushedLoadsOf']],
+    ['cells that a package gets first', '', '{compactCellsOf(params.ride, params.fields)}', []],
+    ['cells that a function collects for a package', '', '{pushedCompactCellsOf(params.ride, params.fields)}', []],
+    ['cells in rows that a package gets first', 'const columns = columnsOf(params.fields); const rows = params.rides.map((ride) => compact(columns.map((column) => column.cell(ride))))', '{rows.length}', []],
+    ['requests that a package gets first', 'const rides = await settleAll(params.ids)', '{rides.length}', ['reads settleAll']],
+    ['requests in groups that a package gets first', 'const rides = await Promise.all(params.groups.map((ids) => pSettle(loadersFor(ids).map((load) => load()))))', '{rides.length}', ['reads loadersFor']],
+    ['requests that a function collects and gives back','const rides = await Promise.all(pushedLoadsOf(params.ids))', '{rides.length}', ['reads pushedLoadsOf']],
     ['requests in pairs of flatMap', 'const rides = await Promise.all(loadersFor(params.ids).flatMap((load) => [load()]))', '{rides.length}', ['reads loadersFor']],
     ['requests in lists that flat opens', 'const rides = await Promise.all(loadersFor(params.ids).map((load) => [load()]).flat())', '{rides.length}', ['reads loadersFor']],
     ['requests that a function gives back','const rides = await Promise.all(startAll(params.ids))', '{rides.length}', ['reads startAll']],
@@ -1353,6 +1358,8 @@ describe('what a page does', () => {
     const files = {
       'lib/collected.ts': [
         "import { isSameDay } from 'date-fns'",
+        "import { compact } from 'lodash'",
+        "import pSettle from 'p-settle'",
         "import { formatDate, getRide, removeRide } from './rides'",
         'export function filtersOf({ day }) { const filters = []; if (day) filters.push((ride) => isSameDay(ride.date, day)); return filters }',
         'export function columnsOf(fields) { const columns = []; for (const field of fields) columns.push({ id: field, cell: (row) => formatDate(row[field]) }); return columns }',
@@ -1360,11 +1367,14 @@ describe('what a page does', () => {
         'export function loadersFor(ids) { const loaders = []; for (const id of ids) loaders.push(() => getRide(id)); return loaders }',
         'export const startAll = (ids) => loadersFor(ids).map((load) => load())',
         'export function pushedCellsOf(ride, fields) { const cells = []; for (const column of columnsOf(fields)) cells.push(column.cell(ride)); return cells }',
+        'export const compactCellsOf = (ride, fields) => compact(columnsOf(fields).map((column) => column.cell(ride)))',
+        'export function pushedCompactCellsOf(ride, fields) { const cells = []; for (const column of columnsOf(fields)) cells.push(column.cell(ride)); return compact(cells) }',
+        'export const settleAll = (ids) => pSettle(loadersFor(ids).map((load) => load()))',
         'export function pushedLoadsOf(ids) { const loads = []; for (const load of loadersFor(ids)) loads.push(load()); return loads }',
         'export function actionsOf(ids) { const actions = []; for (const id of ids) actions.push(() => removeRide(id)); return actions }'
       ]
     }
-    const top = ["import { debounce } from 'lodash'", "import pSettle from 'p-settle'", "import { actionsOf, cellsOf, columnsOf, filtersOf, loadersFor, pushedCellsOf, pushedLoadsOf, startAll } from '@/lib/collected'"]
+    const top = ["import { compact, debounce } from 'lodash'", "import pSettle from 'p-settle'", "import { actionsOf, cellsOf, columnsOf, compactCellsOf, filtersOf, loadersFor, pushedCellsOf, pushedCompactCellsOf, pushedLoadsOf, settleAll, startAll } from '@/lib/collected'"]
     expect(read([code, `return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
