@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GraphSnapshot, HostEvent, HostResponse } from '../shared/ipc'
+import { heapUsed } from './briefs/testkit'
 import { largeProject } from './compilers/next/large.fixtures'
 import { loadProject } from './compilers/next/load'
 import { createMapStore } from './map-store'
@@ -140,6 +141,35 @@ describe('a large project that is read again', () => {
     }
     expect(stopped).toBeGreaterThan(0)
     expect(failures).toEqual([])
+  })
+
+  it('lets go of older maps while files keep changing faster than a read takes', async () => {
+    const root = makeProject(1)
+    /** The parts of each read, which hold its source text. */
+    const kept: Array<WeakRef<object>> = []
+    const { host, graphs } = start(root, {
+      // No read is stopped, because background work can get its turn while a stopped read ends.
+      maxStaleMs: 0,
+      load: async (path, report, _reuse, options) => {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        const loaded = await loadProject(path, report, undefined, options)
+        if (loaded.ok && loaded.parts) {
+          kept.push(new WeakRef(loaded.parts))
+        }
+        return loaded
+      }
+    })
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const saving = setInterval(() => host.notifyChanged(root, ['dev.log']), 20)
+    try {
+      await vi.waitFor(() => expect(graphs.length).toBeGreaterThan(5), 10_000)
+      heapUsed()
+      expect(kept.length).toBeGreaterThan(5)
+      // The map on screen, and one that was just read.
+      expect(kept.filter((parts) => parts.deref()).length).toBeLessThanOrEqual(2)
+    } finally {
+      clearInterval(saving)
+    }
   })
 
   it('parses only what changed when it opens again', async () => {

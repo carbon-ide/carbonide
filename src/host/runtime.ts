@@ -481,11 +481,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     return sourceHashes
   }
 
-  /** Gives background work for the published graph its turn. It waits while a load runs, which makes it useless or slower. */
-  function inBackground(work: () => void): void {
+  /**
+   * Gives background work for the published graph its turn. While it is still needed, it waits for a running load. Work
+   * for an older graph gets its turn at once, so it can end and let go of the source text.
+   */
+  function inBackground(isNeeded: () => boolean, work: () => void): void {
     setImmediate(() => {
-      if ([...loads].some(({ signal }) => !signal.aborted)) {
-        setTimeout(() => inBackground(work), LOAD_CHECK_MS)
+      if (isNeeded() && [...loads].some(({ signal }) => !signal.aborted)) {
+        setTimeout(() => inBackground(isNeeded, work), LOAD_CHECK_MS)
       } else {
         work()
       }
@@ -494,10 +497,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   /** Hashes in short turns, so the source text is released even if nobody asks for a hash. */
   function hashInBackground(pending: PendingHashes): void {
-    inBackground(() => {
+    // A newer graph, a closed project or a call to getSourceHashes ends this work.
+    const isNeeded = (): boolean => pendingHashes === pending
+    inBackground(isNeeded, () => {
       const turnEnd = performance.now() + HASH_TURN_MS
-      // A newer graph, a closed project or a call to getSourceHashes ends this work.
-      while (pendingHashes === pending) {
+      while (isNeeded()) {
         if (!pending.hashNext?.()) {
           getSourceHashes()
         } else if (performance.now() >= turnEnd) {
@@ -510,11 +514,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   /** Reads the pages in short turns, as with the hashes, so the source text is released even if nobody asks for parts. */
   function readPartsInBackground(source: PagePartsSource): Promise<void> {
+    // A newer graph or a closed project ends this work.
+    const isNeeded = (): boolean => publishedParts?.source === source
     return new Promise((resolve) => {
       function takeTurn(): void {
         const turnEnd = performance.now() + HASH_TURN_MS
-        // A newer graph or a closed project ends this work.
-        while (publishedParts?.source === source) {
+        while (isNeeded()) {
           try {
             if (!source.readNext()) {
               break
@@ -525,13 +530,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
             break
           }
           if (performance.now() >= turnEnd) {
-            inBackground(takeTurn)
+            inBackground(isNeeded, takeTurn)
             return
           }
         }
         resolve()
       }
-      inBackground(takeTurn)
+      inBackground(isNeeded, takeTurn)
     })
   }
 
