@@ -472,6 +472,30 @@ describe('what a page does', () => {
     expect(read(body, { ...files, ...lib }, [...top, "import { readRides } from '@/lib/sort'"]).parts).toEqual(['shows SortButton'])
   })
 
+  it.each([
+    ['a transaction', 'await addBike(params)', ['does addBike']],
+    ['a transaction in a function that the click does not wait for', 'addBike(params); close()', ['does addBike']],
+    ['a function that gives a client', 'await addWithDb(params)', ['does addWithDb']],
+    ['a promise of a client', 'await removeBikeLater(1)', ['does removeBikeLater']],
+    ['a promise of a client without waiting', 'removeBikesLater(params.ids); close()', ['does removeBikesLater']]
+  ])('has a change that a callback gives back with what it gets: %s', (_, code, parts) => {
+    const files = {
+      'lib/store.ts': [
+        "import { drizzle } from 'drizzle-orm/postgres-js'",
+        "import { withDb } from 'with-db'",
+        "import { MongoClient } from 'mongodb'",
+        "const db = drizzle('')",
+        "const clientPromise = new MongoClient('').connect()",
+        'export async function addBike(bike) { await db.transaction((tx) => tx.insert(bikes).values(bike)) }',
+        'export async function addWithDb(bike) { await withDb((db) => db.insert(bikes).values(bike)) }',
+        "export const removeBikeLater = (id) => clientPromise.then((client) => client.db().collection('bikes').deleteOne({ _id: id }))",
+        "export function removeBikesLater(ids) { clientPromise.then((client) => client.db().collection('bikes').deleteMany({ ids })) }"
+      ]
+    }
+    const top = ["import { addBike, addWithDb, removeBikeLater, removeBikesLater } from '@/lib/store'"]
+    expect(read([`return <button onClick={async () => { ${code} }}>Go</button>`], files, top).parts).toEqual(parts)
+  })
+
   it('has a function that is both read and run from an event only once', () => {
     const [files, top] = component('Bike', ['export function Bike() { return <button onClick={() => touch()}>Touch</button> }'])
     files['components/Bike.tsx']?.unshift("import { touch } from '@/lib/touch'")

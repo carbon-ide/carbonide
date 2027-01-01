@@ -47,8 +47,8 @@ export type Waiting = 'all' | 'waited' | 'no'
 type Wait = Waiting | 'returned' | 'returned entry' | 'returned list'
 
 /**
- * Why a callback counts as waited for although the code may not wait: `effect` is for `forEach`, a timer and a call without a
- * used result, and `then` is for `then`, `catch` and `finally`.
+ * Why a callback counts as waited for although the code may not wait: `effect` is for `forEach`, a timer and a call that
+ * nothing waits for or uses, and `then` is for `then`, `catch` and `finally`.
  */
 type Runs = 'effect' | 'then' | null
 
@@ -149,7 +149,10 @@ export function createOutside(
         : names.some((name) => !name.startsWith('create') && CHANGES.test(name))
     if (from === null) {
       // Nobody waits for `form.setError(…)` in `errors.forEach((error) => form.setError(…))`.
-      const isMethod = isGiven && ts.isPropertyAccessExpression(callee) && runs === null
+      // `client` in `connect().then((client) => client.insertOne(…))` comes from the promise, but `form` in
+      // `saved.then(() => form.setValue(…))` is a parameter of the function around it.
+      const isLocal = runs === 'effect' || (runs !== null && rootKind(callee, env) === 'parameter')
+      const isMethod = isGiven && ts.isPropertyAccessExpression(callee) && !isLocal
       return isMethod && isChange && isWaiting(wait) ? { reach: SENDS, route: null, isReturned: false } : null
     }
     if (LOCAL.test(from)) {
@@ -377,7 +380,9 @@ export function createOutside(
     if (/^(then|catch|finally)$/.test(name)) {
       return 'then'
     }
-    return RUNS_FOR_EFFECT.test(name) || !isResultUsed(outermostCall(call)) ? 'effect' : null
+    const outer = outermostCall(call)
+    // In `await db.transaction((tx) => tx.insert(…))`, the code waits for what the callback gives back.
+    return RUNS_FOR_EFFECT.test(name) || (!isResultUsed(outer) && waitOf(outer) === 'no') ? 'effect' : null
   }
 
   /**
