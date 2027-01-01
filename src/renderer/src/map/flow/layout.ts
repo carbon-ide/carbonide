@@ -259,7 +259,8 @@ export function buildFlow(map: PageMap): FlowBoard {
     })
   }
 
-  const headingTop = (routed.rowTop[0] ?? 0) - (routed.laneRoom[0] ?? 0) - HEADING_HEIGHT
+  // The first row is not always at the top, because cards of the start can stand above it.
+  const headingTop = Math.min(...cards.map(({ position }) => position.y)) - routed.laneRoom[0]! - HEADING_HEIGHT
   const used = new Set(columns.values())
   const headings = headingsFor(columnCount, hasMenu, map.menus.filter((menu) => bars.some(({ id }) => id === `bar:${menu.id}`)))
     .map((text, column): Heading => ({ id: `heading:${column}`, text, position: { x: routed.columnLeft[column]!, y: headingTop } }))
