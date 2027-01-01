@@ -80,9 +80,9 @@ The map has two views, **Flow** and **Files**, and the switch is above it. A pro
 
 **Flow** shows the pages:
 
-- **Cards.** Each page is a card with its address, its brief, and the other files of Next.js in its folder. Enter or a click opens the file. Cards cannot be moved, because their column has a meaning: further right means more clicks.
+- **Cards.** Each page is a card with its address, its brief, and the other files of Next.js in its folder. Enter or a click opens the file. Cards cannot be moved, because their column has a meaning: a page stands right of the one above it in the address, so `/devices/[deviceId]` is next to `/devices`. Without such a page, further right means more clicks.
 - **Lines.** The label says what you click. A dashed line sends you on without a click. Links between two features are not drawn yet, except from the pages of the start.
-- **Sign-in and menus.** An area holds the pages that need sign-in, and says where you go without it. A vertical bar stands for the links of a layout.
+- **Sign-in and menus.** An area holds the pages that need sign-in, and says where you go without it. A redirect that is not clearly about signing in is only in the tooltip of its pages. A vertical bar stands for the links of a layout, without those in dialogs, command palettes and breadcrumbs. It leads to the first page of each address, and the pages below that one stand next to it.
 - **No link found.** Pages without a known way from the start stand apart. Those with a link from somewhere else are under **No way from the start found**, and error pages are under **Needs no link**. Something that Carbonide cannot read can still lead to the others.
 - **Page tab.** The bottom panel lists the pages without a link or without a way from the start, and the links that could not be read or that lead to no page. Choose one to open the file at that line.
 

@@ -102,7 +102,7 @@ function expectHeadingsOnTop(board: FlowBoard): void {
 }
 
 describe('the pages of bike-depot', () => {
-  it('stand in columns by their distance', () => {
+  it('stand in columns by their address and their distance', () => {
     const map = readPages(depot)
     const { columns } = columnsOf(map)
     const at = (column: number): string[] =>
@@ -117,8 +117,8 @@ describe('the pages of bike-depot', () => {
     expect(board.headings.map(({ text }) => text)).toEqual([
       'start',
       'in the sidebar',
-      '1 click deeper',
-      '2 clicks deeper',
+      'Level 1',
+      'Level 2',
       NO_LINK
     ])
     for (const { id, position } of board.cards.filter(({ page }) => page.path !== null)) {
@@ -211,9 +211,9 @@ describe('other projects', () => {
     expectClean(board)
     expect(board.headings.map(({ text }) => text)).toEqual([
       'start',
-      '1 click from the start',
-      '2 clicks from the start',
-      '3 clicks from the start'
+      'Level 1',
+      'Level 2',
+      'Level 3'
     ])
     expect(board.bars).toEqual([])
     expect(board.areas).toEqual([])
@@ -272,9 +272,12 @@ describe('other projects', () => {
     })
     const board = flowOf(graph)
     expectClean(board)
-    expect(board.areas.map(({ label }) => label)).toEqual(['may send you to /plans'])
+    // It is no box, only a note on the pages.
+    expect(board.areas).toEqual([])
+    expect(card(board, '/home/[id]').notes).toEqual(['may send you to /plans'])
+    expect(card(board, '/plans').notes).toEqual([])
     expect(board.bars.map(({ name }) => name)).toEqual(['menu in the layout'])
-    expect(board.headings.map(({ text }) => text)).toEqual(['start', 'in the menu', '1 click deeper'])
+    expect(board.headings.map(({ text }) => text)).toEqual(['start', 'in the menu', 'Level 1'])
     // The start is a page of the menu too, so it also has a line.
     expect(board.lines.filter(({ from }) => from === 'bar:layout:0').map(({ to }) => to)).toEqual(['route:/', 'route:/home', 'route:/plans'])
   })
@@ -329,15 +332,15 @@ describe('other projects', () => {
   })
 
   it('have no bar beside a page that is not in its menu', () => {
-    // `/bikes/new` is in the same band as `/bikes`, so there is no room below it for the name of its menu.
+    // `/bikes/new` is in the same band as `/bikes/all`, so there is no room below it for the name of its menu.
     for (const extra of [[], ['/bikes/new']]) {
-      const inSidebar = ['/bikes', ...extra, '/riders', '/settings', '/team']
+      const inSidebar = ['/bikes/all', ...extra, '/riders', '/settings', '/team']
       const graph = flowGraph(['/', ...inSidebar], {
-        links: [opens('/', '/bikes', 'Start')],
+        links: [opens('/', '/bikes/all', 'Start')],
         paths: [['/'], ...inSidebar.map((page) => ['/', page])],
         menus: [
           { name: 'sidebar', pages: inSidebar },
-          { name: 'menu in the layout', pages: ['/bikes'] }
+          { name: 'menu in the layout', pages: ['/bikes/all'] }
         ]
       })
       const board = flowOf(graph)
@@ -353,6 +356,48 @@ describe('other projects', () => {
       // The whole name has room where the next band can move down.
       expect(nested.size.height >= nested.name.length * 6.9).toBe(extra.length === 0)
     }
+  })
+
+  it('put a page right of the one above it in the address, whatever leads there', () => {
+    const addresses = ['/', '/devices', '/devices/[id]', '/devices/[id]/logs/[logId]', '/devices/registry', '/jobs/[id]']
+    for (const hasMenu of [true, false]) {
+      const graph = flowGraph(addresses, {
+        // Every page is one click from the start, as with a command palette.
+        links: addresses.slice(1).map((page) => opens('/', page)),
+        paths: [['/'], ...addresses.slice(1).map((page) => ['/', page])],
+        menus: hasMenu ? [{ name: 'sidebar', pages: ['/devices', '/devices/registry'] }] : []
+      })
+      const { columns } = columnsOf(readPages(graph))
+      expect(addresses.map((page) => columns.get(`route:${page}`))).toEqual([0, 1, 2, 3, 2, hasMenu ? 2 : 1])
+      const board = flowOf(graph)
+      expectClean(board)
+      expect(card(board, '/devices/[id]').position.y).toBe(card(board, '/devices').position.y)
+      expect(card(board, '/devices/registry').position.y).toBeGreaterThan(card(board, '/devices/[id]').position.y)
+    }
+  })
+
+  it('come to an end when two features lead into each other', () => {
+    const graph = flowGraph(['/', '/a', '/a/x', '/b', '/b/y'], {
+      paths: [['/'], ['/', '/a/x'], ['/', '/b/y'], ['/', '/b/y', '/a'], ['/', '/a/x', '/b']]
+    })
+    const { columns } = columnsOf(readPages(graph))
+    expect(['/a', '/a/x', '/b', '/b/y'].map((page) => columns.get(`route:${page}`))).toEqual([2, 3, 2, 3])
+  })
+
+  it('stay in one area when an unclear check sends some of them to another one', () => {
+    const inside = ['/devices', '/devices/[id]']
+    const board = flowOf(
+      flowGraph(['/login', ...inside], {
+        links: [opens('/login', '/devices', 'Sign in')],
+        paths: [['/login'], ['/login', '/devices'], ['/login', '/devices', '/devices/[id]']],
+        areas: [
+          { name: '(app)', signInNeeded: true, to: '/login', pages: inside },
+          { name: '(app)', signInNeeded: false, to: '/devices', pages: ['/devices/[id]'] }
+        ]
+      })
+    )
+    expectClean(board)
+    expect(board.areas.map(({ label }) => label)).toEqual(['(app) · sign in needed, else you go to /login'])
   })
 
   it('stay clean with many links in every direction', () => {

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps, ReactElement } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Graph } from '../../../../shared/graph'
 import type { BriefSnapshot } from '../../../../shared/ipc'
 import { fileNode } from '../map.fixtures'
@@ -81,6 +81,10 @@ const frames = async (count = 6): Promise<void> => {
 }
 
 beforeEach(() => vi.clearAllMocks())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 describe('the pages flow', () => {
   it('has a card for each page and for nothing else, with its brief and its other files', () => {
@@ -114,6 +118,27 @@ describe('the pages flow', () => {
     expect(document.querySelectorAll('.flow-link--automatic')).toHaveLength(1)
     const labels = [...document.querySelectorAll('.flow-link__label')].map(({ textContent }) => textContent)
     expect(labels.sort()).toEqual(['Sign in', 'a row', 'if signed in'])
+  })
+
+  it('keeps its lines when the map measures the cards, as a browser does', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly report: (entries: Array<{ target: Element }>) => void) {}
+        observe(target: Element): void {
+          queueMicrotask(() => this.report([{ target }]))
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+      }
+    )
+    vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
+    // Not the size that the layout gave them, so the map looks for the ends of the lines again.
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(201)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(75)
+    render(canvas())
+    await frames()
+    expect(document.querySelectorAll('.flow-link .react-flow__edge-path')).toHaveLength(5)
   })
 
   it('opens a page with a click and with Enter', async () => {

@@ -1,9 +1,8 @@
-import { countText } from '../files'
 import type { Size, Spot } from '../board'
 import { GAPS, type FlowLink, type FlowMenu, type FlowPage, type PageMap } from './pages'
 import { routeLinks, type Bar, type Cell, type RoutedLine } from './routes'
 
-export type PageCard = { id: string; page: FlowPage; position: Spot; size: Size; /** What the area around it says. */ notes: string[] }
+export type PageCard = { id: string; page: FlowPage; position: Spot; size: Size; /** What its areas say, also the unclear ones without a box. */ notes: string[] }
 export type Box = { id: string; label: string; position: Spot; size: Size }
 export type Heading = { id: string; text: string; position: Spot }
 export type MenuBar = { id: string; name: string; position: Spot; size: Size }
@@ -34,8 +33,28 @@ type Section = { key: string; bands: FlowPage[][]; starts: FlowPage[]; rows: num
 
 const byAddress = (a: FlowPage, b: FlowPage): number => (a.address < b.address ? -1 : 1)
 
-/** The column of each page with a path: the start, the pages of the menus, and then one for each click. */
-export function columnsOf({ pages, menus }: PageMap): { columns: Map<string, number>; hasMenu: boolean } {
+/** The closest page above each page by its address, such as `/devices` for `/devices/[deviceId]`. `/` is above none. */
+export function parentsOf({ pages }: PageMap): Map<string, string> {
+  const byPath = new Map([...pages.values()].flatMap(({ id, address, path }) => (path === null ? [] : [[address, id] as const])))
+  const parents = new Map<string, string>()
+  for (const [address, id] of byPath) {
+    for (let end = address.lastIndexOf('/'); end > 0; end = address.lastIndexOf('/', end - 1)) {
+      const parent = byPath.get(address.slice(0, end))
+      if (parent !== undefined) {
+        parents.set(id, parent)
+        break
+      }
+    }
+  }
+  return parents
+}
+
+/**
+ * The column of each page with a path. The start comes first and then the pages of the menus. A page with another one above
+ * it in its address stands right of that one. The others stand by their clicks.
+ */
+export function columnsOf(map: PageMap): { columns: Map<string, number>; hasMenu: boolean } {
+  const { pages, menus } = map
   const hasRoot = pages.get('route:/')?.path != null
   const isStart = ({ path }: FlowPage): boolean => path?.length === 1
   const inMenu = new Set(
@@ -48,23 +67,40 @@ export function columnsOf({ pages, menus }: PageMap): { columns: Map<string, num
       })
   )
   const hasMenu = inMenu.size > 0
+  const parents = parentsOf(map)
   const columns = new Map<string, number>()
+  const place = (page: FlowPage, path: string[]): number => {
+    const known = columns.get(page.id)
+    if (known !== undefined) {
+      return known
+    }
+    const parent = parents.get(page.id)
+    let column: number
+    if (isStart(page) && !inMenu.has(page.id)) {
+      column = 0
+    } else if (parent !== undefined) {
+      const above = pages.get(parent)!
+      // The column after the start belongs to the menus.
+      column = Math.max(place(above, above.path!), hasMenu ? 1 : 0) + 1
+    } else if (inMenu.has(page.id)) {
+      column = 1
+    } else {
+      const entry = path.findLast((id) => inMenu.has(id))
+      const deeper = page.clicks - (entry === undefined ? 0 : pages.get(entry)!.clicks)
+      column = entry === undefined && deeper === 0 ? 0 : (hasMenu ? 1 : 0) + deeper
+    }
+    columns.set(page.id, column)
+    return column
+  }
   for (const page of pages.values()) {
-    if (page.path === null) {
-      continue
+    if (page.path !== null) {
+      place(page, page.path)
     }
-    if (inMenu.has(page.id)) {
-      columns.set(page.id, 1)
-      continue
-    }
-    const entry = page.path.findLast((id) => inMenu.has(id))
-    const deeper = page.clicks - (entry === undefined ? 0 : pages.get(entry)!.clicks)
-    columns.set(page.id, entry === undefined && deeper === 0 ? 0 : (hasMenu ? 1 : 0) + deeper)
   }
   return { columns, hasMenu }
 }
 
-/** Puts a page next to the one that leads to it, and its other pages below. Returns the first free row. */
+/** Puts a page next to the one before it, and the other pages after that one below. Returns the first free row. */
 function placeTree(page: FlowPage, row: number, next: ReadonlyMap<string, FlowPage[]>, rows: Map<string, number>): number {
   rows.set(page.id, row)
   let free = row
@@ -74,12 +110,19 @@ function placeTree(page: FlowPage, row: number, next: ReadonlyMap<string, FlowPa
   return Math.max(row + 1, free)
 }
 
-function placeBand(band: FlowPage[], first: number, columns: ReadonlyMap<string, number>, rows: Map<string, number>): number {
+function placeBand(
+  band: FlowPage[],
+  first: number,
+  columns: ReadonlyMap<string, number>,
+  parents: ReadonlyMap<string, string>,
+  rows: Map<string, number>
+): number {
   const inBand = new Set(band.map(({ id }) => id))
   const next = new Map<string, FlowPage[]>()
   const roots: FlowPage[] = []
   for (const page of band) {
-    const before = page.path?.at(-2)
+    const parent = parents.get(page.id)
+    const before = parent !== undefined && inBand.has(parent) ? parent : page.path?.at(-2)
     if (before !== undefined && inBand.has(before) && columns.get(before)! < columns.get(page.id)!) {
       next.set(before, [...(next.get(before) ?? []), page])
     } else {
@@ -108,8 +151,8 @@ function headingsFor(count: number, hasMenu: boolean, menus: FlowMenu[]): string
   const menuName = names.size === 1 ? `in the ${[...names][0] === 'sidebar' ? 'sidebar' : 'menu'}` : 'in the sidebar or a menu'
   return Array.from({ length: count }, (_, column) => {
     if (column === 0) return 'start'
-    if (!hasMenu) return `${countText(column, 'click')} from the start`
-    return column === 1 ? menuName : `${countText(column - 1, 'click')} deeper`
+    if (!hasMenu) return `Level ${column}`
+    return column === 1 ? menuName : `Level ${column - 1}`
   })
 }
 
@@ -124,7 +167,11 @@ export function shownLinks({ pages, links }: PageMap, columns: ReadonlyMap<strin
 }
 
 export function buildFlow(map: PageMap): FlowBoard {
-  const { pages, areas } = map
+  const { pages } = map
+  // An unclear redirect is only a note on its pages, because a box for it would tear features apart.
+  const areas = map.areas.filter(({ signInNeeded }) => signInNeeded)
+  const notesOf = (id: string): string[] => map.areas.flatMap(({ label, pages: own }) => (own.has(id) ? [label] : []))
+  const parents = parentsOf(map)
   const { columns, hasMenu } = columnsOf(map)
   const areasOf = (id: string): number[] => areas.flatMap((area, index) => (area.pages.has(id) ? [index] : []))
   const keyOf = (id: string): string => areasOf(id).join(' ')
@@ -171,7 +218,7 @@ export function buildFlow(map: PageMap): FlowBoard {
         breaks.set(end, 'band')
       }
       const bandStart = end
-      end = placeBand(band, end, columns, rows)
+      end = placeBand(band, end, columns, parents, rows)
       // A menu that ends in this band keeps the rows that its name needs, before the next band begins.
       for (const menu of map.menus) {
         const own = menu.pages.filter((id) => columns.get(id) === 1)
@@ -234,7 +281,7 @@ export function buildFlow(map: PageMap): FlowBoard {
       page,
       position: routed.spots.get(page.id)!,
       size: PAGE_SIZE,
-      notes: areasOf(page.id).map((index) => areas[index]!.label)
+      notes: notesOf(page.id)
     }))
     .sort((a, b) => columns.get(a.id)! - columns.get(b.id)! || a.position.y - b.position.y)
 
@@ -291,7 +338,7 @@ export function buildFlow(map: PageMap): FlowBoard {
             y: start + line * (PAGE_SIZE.height + APART_GAP.height)
           },
           size: PAGE_SIZE,
-          notes: areasOf(page.id).map((index) => areas[index]!.label)
+          notes: notesOf(page.id)
         })
       })
       const lines = Math.ceil(own.length / APART_COLUMNS)

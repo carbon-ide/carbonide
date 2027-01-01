@@ -1,4 +1,4 @@
-import { BaseEdge, EdgeLabelRenderer, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
+import { BaseEdge, EdgeLabelRenderer, Handle, Position, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
 import { createContext, memo, useContext, type ReactElement } from 'react'
 import type { BriefSnapshot } from '../../../../shared/ipc'
 import { briefOf, type ProjectFiles } from '../files'
@@ -23,6 +23,16 @@ export type FlowEdge = Edge<{ line: RoutedLine }, 'way'>
 /** What fits on a card in the font of the heads, where every letter has one width. */
 const ADDRESS_ROOM = 23
 
+/** The map measures a card when it is drawn, and then only draws lines to the handles that it finds inside. */
+function Handles(): ReactElement {
+  return (
+    <>
+      <Handle type="source" position={Position.Right} className="map-card__handle" />
+      <Handle type="target" position={Position.Left} className="map-card__handle" />
+    </>
+  )
+}
+
 const PageView = memo(function PageView({ data }: NodeProps<PageFlowNode>): ReactElement {
   const state = useContext(FlowContext)
   if (!state) {
@@ -40,7 +50,7 @@ const PageView = memo(function PageView({ data }: NodeProps<PageFlowNode>): Reac
         type="button"
         className="map-card__head page-card__head"
         data-card={card.id}
-        title={page.address}
+        title={[page.address, ...card.notes].join('\n')}
         aria-label={pageName(page, text ?? '', [...(isOld ? ['Brief out of date'] : []), ...card.notes])}
         aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
       >
@@ -54,6 +64,7 @@ const PageView = memo(function PageView({ data }: NodeProps<PageFlowNode>): Reac
           {extras}
         </p>
       </div>
+      <Handles />
     </article>
   )
 })
@@ -74,6 +85,7 @@ const BarView = memo(function BarView({ data }: NodeProps<BarFlowNode>): ReactEl
   return (
     <div className="flow-bar" title={data.name}>
       <span>{data.name}</span>
+      <Handles />
     </div>
   )
 })

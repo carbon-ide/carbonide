@@ -37,7 +37,7 @@ export type FlowLink = {
 }
 
 export type FlowMenu = { id: string; name: MenuName; pages: string[] }
-export type FlowArea = { label: string; pages: ReadonlySet<string> }
+export type FlowArea = { label: string; /** Whether its pages clearly need sign-in. */ signInNeeded: boolean; pages: ReadonlySet<string> }
 
 /** The pages of a project and the ways between them, without places. */
 export type PageMap = {
@@ -136,6 +136,7 @@ export function readPages(graph: Graph): PageMap {
         ...(name === null ? [] : [name]),
         signInNeeded ? `sign in needed, else you go to ${addressOf(to)}` : `may send you to ${addressOf(to)}`
       ].join(' · '),
+      signInNeeded,
       pages: new Set(own)
     }))
   }

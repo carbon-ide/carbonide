@@ -55,6 +55,9 @@ type Context = {
   action: ts.Node | null
 }
 
+/** The part of a layout that code stands in. An overlay is a dialog, a command palette or breadcrumbs, and no menu. */
+type Region = 'sidebar' | 'overlay' | 'other'
+
 /** What stands around a link in the code. */
 type Around = {
   when: When
@@ -62,8 +65,7 @@ type Around = {
   unreadPath: () => ts.Node | null
   /** Whether a click or another action of the user started it. */
   isStarted: boolean
-  /** Whether it stands in something that the code calls a sidebar. */
-  inSidebar: boolean
+  region: Region
 }
 
 type Found = (link: LinkCode & { label: string }, address: TextPart[] | null, around: Around) => void
@@ -90,6 +92,8 @@ const ANSWERS = /\.redirect\s*\(/
 const SIDEBAR = /side[\s_-]?bar/i
 /** Parts of a sidebar kit that stand around the page or open the sidebar, but are not the sidebar. */
 const AROUND_SIDEBAR = /(Provider|Inset|Layout|Wrapper|Trigger|Toggle|Shell|Page)$/
+/** They lead to pages too, but are not the menu. */
+const OVERLAY = /dialog|modal|palette|bread[\s_-]?crumb|command[\s_-]?(menu|bar|list|item|group)|^command$/i
 /** Elements that stand inside a line of text, so no gap belongs around them. */
 const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'code', 'em', 'i', 'kbd', 'mark', 'q', 's', 'small', 'span', 'strong', 'sub', 'sup', 'u'])
 /**
@@ -235,7 +239,7 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
         isData: DATA_FUNCTIONS.includes(name)
       }))
     })
-    readOrigin(reader, followed, roots, (link, address, { when, isStarted, inSidebar }) => {
+    readOrigin(reader, followed, roots, (link, address, { when, isStarted, region }) => {
       const matched = destinationOf(link.kind, address)
       // A layout does not know which page is open, so a link that only changes the query stays without a page there.
       const found: Destination =
@@ -249,8 +253,8 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
       from.forEach((page) => steps.push({ from: page, to, clicks: isSent ? 0 : 1 }))
       if (kind === 'layout' && isSent) {
         checks.push({ to, file: link.file, line: link.line, isSignIn: when === 'signed-out', pages: from, dir: item.dir })
-      } else if (kind === 'layout' && !link.automatic) {
-        menuLinks.push({ layout: id, to, inSidebar })
+      } else if (kind === 'layout' && !link.automatic && isMenuLink(link.kind, region)) {
+        menuLinks.push({ layout: id, to, inSidebar: region === 'sidebar' })
       }
     })
   }
@@ -326,6 +330,11 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
   const linkable = pages.filter(({ label, file }) => isLinkable(label, file))
   gaps.withoutLink = [...new Set(linkable.map(({ id }) => id))].filter((id) => !opened.has(id))
   return { edges, gaps, flow: readFlow({ structural, edges, checks, steps, menuLinks }) }
+}
+
+/** Whether a link of a layout is part of its menu. Outside of a sidebar, a button that opens a page is an action. */
+function isMenuLink(kind: LinkKind, region: Region): boolean {
+  return region === 'sidebar' || (region === 'other' && (kind === 'link' || kind === 'a'))
 }
 
 /** A redirect that nobody clicks. */
@@ -407,13 +416,13 @@ function readOrigin(
   const { guardsOf, guardsAfter, checksPath, endOf, isAnswer, answerIn, targetOfAnswer } = createGuards(reader, dataFunctions)
   /** The conditions around the code that is being read. */
   let guards: readonly Guard[] = []
-  let inSidebar = false
+  let region: Region = 'other'
   const visited = new Set<string>()
   /** Like `visited`, but told apart by what stands around the call. */
   const visitedAround = new Set<string>()
   const ran = new Set<number>()
   /** Functions that something else gets. They run here only if the code does not show where it runs them. */
-  const later: Array<{ fn: FunctionValue; context: Context; inSidebar: boolean; at: ts.Node | null }> = []
+  const later: Array<{ fn: FunctionValue; context: Context; region: Region; at: ts.Node | null }> = []
   /** The code that is being read. */
   let at: ts.Node | null = null
   /** The functions around the code that is being read. */
@@ -433,7 +442,7 @@ function readOrigin(
   function isNewAround(key: string): boolean {
     // Only `middleware` and `proxy`, which have a trail, know the open address.
     const unread = trail && unreadPathOf(guards)
-    const keyAround = [key, whenOf(guards), inSidebar, unread ? reader.idOf(unread) : ''].join('\0')
+    const keyAround = [key, whenOf(guards), region, unread ? reader.idOf(unread) : ''].join('\0')
     if (visitedAround.has(keyAround)) {
       return false
     }
@@ -462,8 +471,8 @@ function readOrigin(
     const { isStarted, label, action } = context
     const id = args || visited.size < MAX_CALLS ? env.id : `late ${reader.idOf(fn.node)}`
     const key = [id, isStarted, label.from, label.text, action === fn.node].join('\0')
-    const wasInSidebar = inSidebar
-    inSidebar = isSidebar(nameOfFunction(fn.node), fn.env.path) ?? inSidebar
+    const regionBefore = region
+    region = regionOf(nameOfFunction(fn.node), fn.env.path) ?? region
     if (isNewAround(key)) {
       inside.push(fn.node)
       if (ts.isBlock(body)) {
@@ -476,7 +485,7 @@ function readOrigin(
       }
       inside.pop()
     }
-    inSidebar = wasInSidebar
+    region = regionBefore
   }
 
   /** Notes which code is read, and leaves out code that leads to no link. */
@@ -699,7 +708,7 @@ function readOrigin(
 
   function wait(values: readonly Value[], context: Context): void {
     for (const fn of values.flatMap((value) => functionsIn(value))) {
-      later.push({ fn, context, inSidebar, at })
+      later.push({ fn, context, region, at })
     }
   }
 
@@ -789,7 +798,7 @@ function readOrigin(
     }
     const isClicked = kind === 'link' || kind === 'a' || (kind !== 'redirect' && isStarted)
     const link = { label: label.text, kind, automatic: !isClicked, labelFrom: label.from }
-    const around: Around = { when: whenOf(guards), unreadPath: () => unreadPathOf(guards), isStarted, inSidebar }
+    const around: Around = { when: whenOf(guards), unreadPath: () => unreadPathOf(guards), isStarted, region }
     const addresses = addressesOf(target)
     if (!addresses) {
       found({ ...link, file: env.path, line: placeOf(tag).line }, null, around)
@@ -801,12 +810,16 @@ function readOrigin(
   }
 
   function walkElement(tag: JsxTag, element: ts.JsxElement | null, env: Env): void {
-    const before = inSidebar
+    const before = region
     const name = tag.tagName.getText()
     const accessibleName = fixedText(attributesOf(tag, env).props.get('aria-label')) ?? ''
-    inSidebar = name === 'aside' || SIDEBAR.test(accessibleName) || (isSidebar(name) ?? inSidebar)
+    if (name === 'aside' || SIDEBAR.test(accessibleName)) {
+      region = 'sidebar'
+    } else {
+      region = regionOf(name) ?? (OVERLAY.test(accessibleName) ? 'overlay' : region)
+    }
     walkInside(tag, element, env)
-    inSidebar = before
+    region = before
   }
 
   function walkInside(tag: JsxTag, element: ts.JsxElement | null, env: Env): void {
@@ -838,7 +851,7 @@ function readOrigin(
       for (const fn of functions) {
         const own = { ...started, action: started.action ? fn.node : null }
         if (isProjectComponent) {
-          later.push({ fn, context: own, inSidebar, at })
+          later.push({ fn, context: own, region, at })
         } else {
           enter(fn, null, own)
         }
@@ -882,7 +895,7 @@ function readOrigin(
       }
       for (const fn of functionsIn(reader.evaluate(expression, env))) {
         if (isProjectComponent) {
-          later.push({ fn, context, inSidebar, at })
+          later.push({ fn, context, region, at })
         } else {
           enter(fn, null, context)
         }
@@ -1069,20 +1082,28 @@ function readOrigin(
   roots.forEach(({ fn, args }) => enter(fn, args, SHOWN))
   // Reading one can add others. The code does not show when they run.
   guards = [UNCLEAR]
-  for (const { fn, context, inSidebar: isInside, at: from } of later) {
+  for (const { fn, context, region: itsRegion, at: from } of later) {
     trail?.reach(fn.node, from)
     if (!ran.has(reader.keyOf(fn))) {
-      inSidebar = isInside
+      region = itsRegion
       at = from
       enter(fn, null, context)
     }
   }
 }
 
-/** Whether a component, or the file that it is in, is called a sidebar. Null when what stands around it decides. */
-function isSidebar(name: string, path = ''): boolean | null {
-  const isNamed = SIDEBAR.test(name) || SIDEBAR.test(path.split('/').at(-1) ?? '')
-  return isNamed ? !AROUND_SIDEBAR.test(name) : null
+/** What a component, or else the file that it is in, is called. Null when what stands around it decides. */
+function regionOf(name: string, path = ''): Region | null {
+  for (const text of [name, path.split('/').at(-1) ?? '']) {
+    if (SIDEBAR.test(text)) {
+      return AROUND_SIDEBAR.test(name) ? 'other' : 'sidebar'
+    }
+    if (OVERLAY.test(text)) {
+      // A provider or a layout of one can stand around the whole app.
+      return AROUND_SIDEBAR.test(name) ? null : 'overlay'
+    }
+  }
+  return null
 }
 
 /** The name of a function, or of the constant that it is given to, also through a call such as `memo`. */
