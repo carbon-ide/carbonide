@@ -69,7 +69,9 @@ const MODIFIERS = new Set(['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'])
 const TAKES_TEXT =
   'input:not([type="radio"]):not([type="checkbox"]), textarea, select, iframe, [contenteditable]:not([contenteditable="false"])'
 
-const isInDialog = (focused: Element | null): boolean => focused?.closest('[aria-modal="true"]') != null
+/** A dialog and a menu only borrow the keyboard: they give it back when they close. */
+const isInOverlay = (focused: Element | null): boolean =>
+  focused?.closest('[aria-modal="true"], [role="menubar"]') != null
 
 const NOT_STARTED ='The terminal could not be started.'
 
@@ -119,6 +121,8 @@ export function useTerminals(
   const typedIn = useRef(new Set<string>())
   /** What had the keyboard when the person last asked for a new terminal. */
   const askedFrom = useRef<Element | null>(null)
+  /** The terminal or field that had the keyboard last since then, also while a dialog or a menu has it now. */
+  const lastField = useRef<Element | null>(null)
   /** What arrived for a terminal before the answer that names it. */
   const early = useRef<TerminalEvent[]>([])
   const size = useRef(DEFAULT_TERMINAL_SIZE)
@@ -235,6 +239,7 @@ export function useTerminals(
       wentElsewhere.current = false
       typedIn.current.clear()
       askedFrom.current = document.activeElement
+      lastField.current = document.activeElement
       if (!api || root === null || isStarting.current) {
         return
       }
@@ -265,21 +270,27 @@ export function useTerminals(
           wentElsewhere.current = true
         }
       }
+      const onFocus = ({ target }: FocusEvent): void => {
+        if (target instanceof Element && !isInOverlay(target) && (isInTerminal(target) || target.matches(TAKES_TEXT))) {
+          lastField.current = target
+        }
+      }
       window.addEventListener('keydown', onKey, true)
       window.addEventListener('mousedown', onPress, true)
+      window.addEventListener('focusin', onFocus, true)
       /** The person is busy in the terminal on screen: they type in it, search it, or are asked about a paste in it. */
       const usesOther = (): boolean => {
         const { activeId: shownId, pasting: asked } = latest.current
         if (shownId === null || shownId === replaces?.id) {
           return false
         }
-        const focused = document.activeElement
+        // What is under a dialog or a menu has to stay on screen to get the keyboard back.
+        const focused = isInOverlay(document.activeElement) ? lastField.current : document.activeElement
         const runs = current.current.some((entry) => entry.id === shownId && entry.ended === null)
         // The search can also have had the keyboard before, and then only typing in it counts.
         const searches =
           focused?.closest('.terminal-find') != null && (wentElsewhere.current || focused !== askedFrom.current)
-        // A dialog gives the keyboard back when it closes, so the terminal under it has to stay on screen.
-        const types = typedIn.current.has(shownId) && (isInTerminal(focused) || isInDialog(focused))
+        const types = typedIn.current.has(shownId) && isInTerminal(focused)
         return asked !== null || searches || (types && runs)
       }
       const add = (started: TerminalStart): void => {
@@ -333,7 +344,7 @@ export function useTerminals(
           const focused = document.activeElement
           // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
           const moved = focused !== askedFrom.current && focused?.matches(TAKES_TEXT)
-          const takesKeyboard = mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInDialog(focused))
+          const takesKeyboard = mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInOverlay(focused))
           if (takesKeyboard) {
             askFocus()
           }
@@ -354,6 +365,7 @@ export function useTerminals(
         .finally(() => {
           window.removeEventListener('keydown', onKey, true)
           window.removeEventListener('mousedown', onPress, true)
+          window.removeEventListener('focusin', onFocus, true)
           isStarting.current = false
           early.current = []
           setStarting(false)

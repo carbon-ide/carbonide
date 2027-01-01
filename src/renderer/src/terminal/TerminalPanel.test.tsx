@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { CARBONIDE_DARK } from '../../../shared/themes'
 import { stubFrameApi } from '../shell/frame.fixtures'
+import { MenuBar } from '../ui'
 import { stubDisplay, stubTerminalApi } from './terminal.fixtures'
 import { TerminalPanel } from './TerminalPanel'
 import { useTerminals } from './useTerminals'
@@ -565,6 +566,81 @@ describe('terminal panel', () => {
     answer()
     await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
     expect(current()).toBe('shell')
+    expect(cancel).toHaveFocus()
+  })
+
+  it.each([
+    ['stays in the list', 'typed in the other terminal', 'ls', 'shell'],
+    ['comes to the front', 'typed nothing in the other terminal', '', 'shell 2']
+  ])('%s after a slow start under an open menu when the person %s', async (_what, _did, text, front) => {
+    const onSelect = vi.fn()
+    render(
+      <>
+        <MenuBar menus={[{ label: 'Edit', items: [{ id: 'paste', title: 'Paste' }] }]} onSelect={onSelect} />
+        <Panel />
+      </>
+    )
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell'))
+    if (text) {
+      await user.keyboard(text)
+    }
+    await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    const menu = screen.getByRole('menu', { name: 'Edit' })
+    expect(menu).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe(front)
+    expect(menu).toHaveFocus()
+    if (text) {
+      await user.click(screen.getByRole('menuitem', { name: 'Paste' }))
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith('paste')
+      expect(field('shell')).toHaveFocus()
+    }
+  })
+
+  it('keeps the search that the person typed in under an open dialog after a slow start of another one', async () => {
+    render(<Panel />)
+    await add()
+    const answer = openLate()
+    await add()
+    pressFind()
+    const find = screen.getByRole('searchbox', { name: 'Find in terminal' })
+    await user.type(find, 'err')
+    stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm'] })
+    await user.click(screen.getByRole('button', { name: 'Close shell' }))
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell')
+    expect(screen.getByRole('searchbox', { name: 'Find in terminal' })).toBe(find)
+    expect(find).toHaveValue('err')
+    expect(cancel).toHaveFocus()
+  })
+
+  it('comes to the front under an open dialog after a slow start when the person left the other terminal', async () => {
+    render(
+      <>
+        <Panel />
+        <input aria-label="Message" />
+      </>
+    )
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell'))
+    await user.keyboard('ls')
+    await user.type(screen.getByRole('textbox', { name: 'Message' }), 'hello')
+    stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm'] })
+    await user.click(screen.getByRole('button', { name: 'Close shell' }))
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell 2')
     expect(cancel).toHaveFocus()
   })
 
