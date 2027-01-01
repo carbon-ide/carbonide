@@ -322,6 +322,40 @@ describe('terminal panel', () => {
     expect(page).toHaveFocus()
   })
 
+  it('keeps the terminal that the person types in on screen after a slow start of another one', async () => {
+    render(<Panel />)
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell'))
+    await user.keyboard('ls')
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell')
+    expect(field('shell')).toHaveFocus()
+    await user.keyboard('x')
+    expect(stub.api.write).toHaveBeenLastCalledWith('t1', 'x')
+
+    await user.click(within(list()).getByRole('button', { name: 'shell 2' }))
+    expect(field('shell 2')).toHaveFocus()
+  })
+
+  it('takes the place of an ended terminal after a slow start, also when the person typed in that one', async () => {
+    render(<Panel />)
+    await add()
+    stub.emit({ type: 'exit', id: 't1', code: 3 })
+    const answer = openLate()
+    await user.click(screen.getByRole('button', { name: 'Start again' }))
+    field('shell').focus()
+    await user.keyboard('l')
+    answer()
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(names()).toEqual(['shell'])
+    expect(field('shell')).toHaveFocus()
+    await user.keyboard('x')
+    expect(stub.api.write).toHaveBeenLastCalledWith('late', 'x')
+  })
+
   it('gives the keyboard to the next terminal in the same moment that the closed one goes', async () => {
     render(<Panel />)
     await add()

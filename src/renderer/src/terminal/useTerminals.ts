@@ -104,11 +104,13 @@ export function useTerminals(
   const current = useRef<TerminalEntry[]>([])
   const [screenReaderFound, setScreenReaderFound] = useState(false)
   const screenReader = screenReaderAsked || screenReaderFound
-  const latest = useRef({ home, theme, screenReader })
-  latest.current = { home, theme, screenReader }
+  const latest = useRef({ home, theme, screenReader, activeId })
+  latest.current = { home, theme, screenReader, activeId }
   const isStarting = useRef(false)
   /** The person went on in another field since they last asked for a new terminal. */
   const wentElsewhere = useRef(false)
+  /** The person typed in a terminal since they last asked for a new one. */
+  const typedInTerminal = useRef(false)
   /** What had the keyboard when the person last asked for a new terminal. */
   const askedFrom = useRef<Element | null>(null)
   /** What arrived for a terminal before the answer that names it. */
@@ -225,6 +227,7 @@ export function useTerminals(
     (replaces?: TerminalEntry): void => {
       // Asking again during a start also asks for the keyboard again.
       wentElsewhere.current = false
+      typedInTerminal.current = false
       askedFrom.current = document.activeElement
       if (!api || root === null || isStarting.current) {
         return
@@ -238,7 +241,9 @@ export function useTerminals(
         if (repeat || MODIFIERS.has(key)) {
           return
         }
-        if (target instanceof Element && !mayTakeKeyboard(target)) {
+        if (isInTerminal(target)) {
+          typedInTerminal.current = true
+        } else if (target instanceof Element && !mayTakeKeyboard(target)) {
           wentElsewhere.current = true
         }
       }
@@ -289,12 +294,18 @@ export function useTerminals(
         } else {
           change((all) => [...all, { ...fresh, number: freeNumber(all), name: null }])
         }
-        setActiveId(id)
         const focused = document.activeElement
-        // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
-        const moved = focused !== askedFrom.current && focused?.matches('input, textarea, select, iframe')
-        if (mayTakeKeyboard(focused) || !(wentElsewhere.current || moved)) {
-          askFocus()
+        // The rest of a command or a password must not go to the new shell. Hiding a terminal also takes its keyboard, so
+        // the one that the person types in stays on screen, unless the new one takes its place.
+        const staysInOther =
+          typedInTerminal.current && isInTerminal(focused) && latest.current.activeId !== replaces?.id
+        if (!staysInOther) {
+          setActiveId(id)
+          // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
+          const moved = focused !== askedFrom.current && focused?.matches('input, textarea, select, iframe')
+          if (mayTakeKeyboard(focused) || !(wentElsewhere.current || moved)) {
+            askFocus()
+          }
         }
         early.current.filter((event) => event.id === id).forEach(take)
       }
