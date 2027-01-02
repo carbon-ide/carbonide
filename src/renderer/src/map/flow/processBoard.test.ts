@@ -633,6 +633,22 @@ describe('what makes a page work', () => {
       expect(linesFor({ loadOrder: 'order', removeLine: 'removeLine' })).toEqual(['handler > Order (reads)', 'handler > OrderLine (changes)'])
     })
 
+    it('counts what code that is used everywhere does only for the actions that the handler calls it for', () => {
+      const log = uses('calls', 'writeLog', 'lib/log.ts')
+      const graph = graphOf(
+        ...asking('requests', { loadOrder: 'order', removeLine: 'removeLine' }),
+        codeNode('lib/log.ts', 'writeLog'),
+        ...['a', 'b', 'c', 'd', 'e'].map((name) => codeNode(`lib/${name}.ts`, name, [log]))
+      )
+      graph.nodes.find(({ id }) => id === from)!.code!.uses.push(log)
+      const linesFor = (name: string): string[] => linesOf(boardOf(graph, idOf(boardOf(graph, SHOP), name)))
+      graph.data = { ...SHOP_DATA, uses: [{ from: log.to!, model: 'OrderLine', kind: 'changes', line: 4 }] }
+      expect(linesFor('Load order')).toContain('Data > OrderLine (changes)')
+      graph.data = { ...graph.data, calls: [{ from, to: log.to!, actions: ['removeLine'] }] }
+      expect(linesFor('Load order').join()).not.toContain('OrderLine')
+      expect(linesFor('Remove line')).toContain('Data > OrderLine (changes)')
+    })
+
     it('counts what the screen itself asks for', () => {
       const graph = graphOf(codeNode(panel, 'Panel', ask('requests', 'order')!.uses))
       expect(linesOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Data')))).toEqual(['handler > Order (reads)'])

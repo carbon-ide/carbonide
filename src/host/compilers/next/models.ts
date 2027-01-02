@@ -1,5 +1,5 @@
 import * as ts from 'typescript'
-import type { DataModel, GraphNode, ModelField, ModelUse, ModelUseKind, ProjectData } from '../../../shared/graph'
+import type { ActionCall, DataModel, GraphNode, ModelField, ModelUse, ModelUseKind, ProjectData } from '../../../shared/graph'
 import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, visit, type CodeNode, type SourceCode } from './sourceCode'
 
 /**
@@ -185,20 +185,78 @@ function actionsAt(node: ts.Node): string[] | null {
   if (found === null) {
     return null
   }
-  // When the handler looks at two things, such as `event.action` and `item.type`, it is not clear which one is the action.
+  return hasOneSubject(child) ? found : null
+}
+
+/** A handler can have many calls, and each of them asks this about the same code. */
+const oneSubject = new WeakMap<ts.Node, boolean>()
+
+/** When the handler looks at two things, such as `event.action` and `item.type`, it is not clear which one is the action. */
+function hasOneSubject(handler: ts.Node): boolean {
+  const known = oneSubject.get(handler)
+  if (known !== undefined) {
+    return known
+  }
   const subjects = new Set<string>()
-  visit(child, (own) => {
+  visit(handler, (own) => {
     const subject = actionSubject(own)
     if (subject !== null) {
       subjects.add(subject)
     }
   })
-  return subjects.size === 1 ? found : null
+  oneSubject.set(handler, subjects.size === 1)
+  return subjects.size === 1
 }
 
 export function readData(input: Input): ProjectData {
   const models = readModels(input)
-  return { models, uses: models.length > 0 ? readUses(input, new Set(models.map(({ name }) => name))) : [] }
+  if (models.length === 0) {
+    return { models, uses: [] }
+  }
+  const calls = readCalls(input)
+  return { models, uses: readUses(input, new Set(models.map(({ name }) => name))), ...(calls.length > 0 ? { calls } : {}) }
+}
+
+/** What handlers call only for some actions. A function that a handler also calls for any other reason is not in it. */
+function readCalls({ sources, nodes, code }: Input): ActionCall[] {
+  const found: ActionCall[] = []
+  for (const handler of nodes) {
+    const { id, file, code: own } = handler
+    if (file === null || !own || !sources.has(file) || !isCloudHandler(handler as CodeNode)) {
+      continue
+    }
+    /** By the line and the name of a call. Null when one of them can run for any action. */
+    const actionsOfCall = new Map<string, string[] | null>()
+    visit(code.sourceOf(file), (node) => {
+      if (!ts.isCallExpression(node)) {
+        return
+      }
+      const callee = plain(node.expression)
+      const name = calledName(callee)
+      if (name === null || code.around(node)?.id !== id) {
+        return
+      }
+      const key = `${lineOf(ts.isPropertyAccessExpression(callee) ? callee.name : callee)}:${name}`
+      const before = actionsOfCall.get(key)
+      const actions = before === null ? null : actionsAt(node)
+      actionsOfCall.set(key, actions && [...(before ?? []), ...actions])
+    })
+    const byFunction = new Map<string, Set<string> | null>()
+    for (const { kind, text, line, to } of own.uses) {
+      if (kind !== 'calls' || to === null) {
+        continue
+      }
+      const before = byFunction.get(to)
+      const actions = actionsOfCall.get(`${line}:${text.split('.').at(-1)}`)
+      byFunction.set(to, before === null || !actions ? null : new Set([...(before ?? []), ...actions]))
+    }
+    for (const [to, actions] of byFunction) {
+      if (actions) {
+        found.push({ from: id, to, actions: [...actions].sort() })
+      }
+    }
+  }
+  return found.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : a.to < b.to ? -1 : 1))
 }
 
 function readUses({ sources, nodes, code, resolveFile }: Input, models: ReadonlySet<string>): ModelUse[] {

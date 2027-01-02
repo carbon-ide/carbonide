@@ -289,8 +289,11 @@ export type ModelUseKind = (typeof MODEL_USE_KINDS)[number]
  */
 export type ModelUse = { from: string; model: string; kind: ModelUseKind; line: number; actions?: string[] }
 
-/** A use that the code does not clearly show is not in it. */
-export type ProjectData = { models: DataModel[]; uses: ModelUse[] }
+/** The handler of a cloud function calls another function for these actions and no others. Both are ids of functions. */
+export type ActionCall = { from: string; to: string; actions: string[] }
+
+/** A use that the code does not clearly show is not in it. Without `calls`, every call can be for any action. */
+export type ProjectData = { models: DataModel[]; uses: ModelUse[]; calls?: ActionCall[] }
 
 export type WrittenName = { name: string; text: string }
 
@@ -531,7 +534,9 @@ function isProjectData(value: unknown): value is ProjectData {
         (MODEL_USE_KINDS as readonly string[]).includes(kind) &&
         isLine(line) &&
         (actions === undefined || isTexts(actions))
-    )
+    ) &&
+    (data.calls === undefined ||
+      isListOf<ActionCall>(data.calls, ({ from, to, actions }) => typeof from === 'string' && typeof to === 'string' && isTexts(actions)))
   )
 }
 

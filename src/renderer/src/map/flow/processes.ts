@@ -57,7 +57,9 @@ export type CodeIndex = {
   models: ReadonlyMap<string, DataModel>
   /** What each function does with models itself. */
   modelUses: ReadonlyMap<string, ModelUse[]>
-  /** The same, with what everyday code does for it. */
+  /** The actions that a handler calls a function for, by both ids. A call that can be for any action is not in it. */
+  callActions: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>
+  /** The same as `modelUses`, with what everyday code does for it. */
   knownUses: Map<string, ModelKinds>
 }
 
@@ -183,7 +185,11 @@ export function codeIndex(graph: Graph): CodeIndex {
       push(modelUses, use.from, use)
     }
   }
-  return { graph, nodes, uses, children, topLevel, everyday, pages: new Map(), models, modelUses, knownUses: new Map() }
+  const callActions = new Map<string, Map<string, readonly string[]>>()
+  for (const { from, to, actions } of graph.data?.calls ?? []) {
+    callActions.set(from, (callActions.get(from) ?? new Map<string, readonly string[]>()).set(to, actions))
+  }
+  return { graph, nodes, uses, children, topLevel, everyday, pages: new Map(), models, modelUses, callActions, knownUses: new Map() }
 }
 
 const linksOf = (index: CodeIndex, id: string): Link[] => index.uses.get(id) ?? []
@@ -441,7 +447,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
     const own = new Set(steps.flatMap(({ functions }) => functions))
     const asked = new Map<string, Set<string>>()
     for (const id of own) {
-      if (!index.modelUses.get(id)?.some(({ actions }) => actions)) {
+      if (!index.callActions.has(id) && !index.modelUses.get(id)?.some(({ actions }) => actions)) {
         continue
       }
       const actions = new Set<string>()
@@ -552,15 +558,19 @@ function usesOf(index: CodeIndex, id: string, asked?: ReadonlySet<string>): Mode
   }
   const found = new Map<string, Set<ModelUseKind>>()
   const seen = new Set([id])
+  const isAsked = (actions: readonly string[] | undefined): boolean => !asked || !actions || actions.some((action) => asked.has(action))
   for (const own of seen) {
     for (const { model, kind, actions } of index.modelUses.get(own) ?? []) {
-      if (own !== id || !asked || !actions || actions.some((action) => asked.has(action))) {
+      if (own !== id || isAsked(actions)) {
         found.set(model, (found.get(model) ?? new Set<ModelUseKind>()).add(kind))
       }
     }
     const node = index.nodes.get(own)
     for (const use of node?.code?.uses ?? []) {
       if (use.to !== null && index.everyday.has(use.to) && kindOf(index.nodes, node!, use) === 'calls') {
+        if (own === id && !isAsked(index.callActions.get(id)?.get(use.to))) {
+          continue
+        }
         seen.add(use.to)
       }
     }

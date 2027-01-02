@@ -160,6 +160,29 @@ describe('the models of AWS Amplify', () => {
     })
   })
 
+  it('come with what a handler calls only for some actions', () => {
+    const { calls } = dataOf({
+      'amplify/log.ts': ['export function note() {}', 'export function writeLog() {}', 'export function respond() {}'],
+      'amplify/worker.ts': [
+        "import * as logs from './log'",
+        "import { respond } from './log'",
+        'export const handler = async (event) => {',
+        '  switch (event.action) {',
+        "    case 'bike': return respond(200)",
+        "    case 'addRide': logs.note(event); return respond(200)",
+        "    case 'removeRide': await logs.writeLog(event); logs.note(event)",
+        '  }',
+        '  return respond(500)',
+        '}'
+      ]
+    })
+    const from = 'fn:amplify/worker.ts::handler:0'
+    expect(calls).toEqual([
+      { from, to: 'fn:amplify/log.ts::note:0', actions: ['addRide', 'removeRide'] },
+      { from, to: 'fn:amplify/log.ts::writeLog:0', actions: ['removeRide'] }
+    ])
+  })
+
   it('have no actions in an endpoint of `pages/api`, because a request to it names none', () => {
     const { uses } = dataOf({
       'pages/api/rides.ts': [

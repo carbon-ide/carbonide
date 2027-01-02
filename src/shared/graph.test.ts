@@ -260,6 +260,9 @@ describe('isGraph', () => {
       expect(isGraph({ ...EMPTY_GRAPH, data: { models: [model], uses: [{ ...use, kind: 'eats' }] } })).toBe(false)
       expect(isGraph({ ...EMPTY_GRAPH, data: { models: [model], uses: [{ ...use, actions: ['order'] }] } })).toBe(true)
       expect(isGraph({ ...EMPTY_GRAPH, data: { models: [model], uses: [{ ...use, actions: 'order' }] } })).toBe(false)
+      const call = { from: 'fn:lib/a.ts::handler:0', to: 'fn:lib/b.ts::b:0', actions: ['order'] }
+      expect(isGraph({ ...EMPTY_GRAPH, data: { models: [model], uses: [], calls: [call] } })).toBe(true)
+      expect(isGraph({ ...EMPTY_GRAPH, data: { models: [model], uses: [], calls: [{ ...call, actions: 'order' }] } })).toBe(false)
       expect(isGraph({ ...EMPTY_GRAPH, data: { models: [{ ...model, fields: [{ name: 'id' }] }], uses: [] } })).toBe(false)
     })
 
