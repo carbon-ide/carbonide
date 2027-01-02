@@ -277,12 +277,13 @@ export function buildFlow(
   const isBoxed = (section: Section | undefined): boolean => section !== undefined && section.key !== ''
   const insideStart = [...firstRows].filter(([section]) => section.key !== '' && section.starts.length > 0).map(([, at]) => at)
   const links = shownLinks(map, columns)
-  const drawn = new Set(links.map(({ id }) => id))
+  const drawn = new Set([...links.map(({ id }) => id), ...bars.flatMap((bar) => bar.pages.map((page) => `${bar.id}\n${page}`))])
+  const canStart = new Set([...columns.keys(), ...bars.map(({ id }) => id)])
   const routed = routeLinks({
     cells,
     bars,
     links,
-    extra: extra.filter(({ id, from, to }) => !drawn.has(id) && columns.has(from) && columns.has(to)),
+    extra: extra.filter(({ id, from, to }) => !drawn.has(id) && canStart.has(from) && columns.has(to)),
     rowCount: row,
     columnCount,
     size: MIN_CARD,

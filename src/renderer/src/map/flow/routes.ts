@@ -315,7 +315,7 @@ export function routeLinks(input: Input): Routed {
     })
   )
 
-  const middleOf = ({ across }: Way): number | null => {
+  const middleOf = ({ across }: Pick<Way, 'across'>): number | null => {
     if (across === null) return null
     if (across.type === 'height') return across.y
     return across.type === 'lane' ? laneHeight(across) : topOf(across.cell) + across.offset
@@ -506,12 +506,46 @@ export function routeLinks(input: Input): Routed {
     usedUprights.push({ ...part, x })
     return x
   }
-  const extraWays = plan(extra).map((entry) => {
+  const extraWays = plan(extra.filter(({ from }) => byId.has(from))).map((entry) => {
     const way = wayOf(entry, giveHeight, false)
     way.sourceOffset = nudged(way.source, way.sourceOffset)
     way.targetOffset = nudged(way.target, way.targetOffset)
     return { way, points: pointsOf(way, uprightsOf(way), giveX) }
   })
+  /** Lines from a bar to pages of its menu that stand right of the menu column. */
+  const extraMenuLines: RoutedLine[] = []
+  for (const { id, from, to, automatic } of extra) {
+    const bar = bars.find((own) => own.id === from)
+    if (!bar) {
+      continue
+    }
+    const target = byId.get(to)!
+    const back = leftGap(target.column)
+    const left = barLeft[placeOfBar.get(bar.id)!]! + BAR_WIDTH
+    const offset = throughRow(target, 1, back)
+    const end = topOf(target) + (offset ?? givePort(target, back))
+    const beside: Cell = { id: bar.id, column: 1, row: bar.first, start: 0 }
+    const across = offset === null ? middleOf({ across: giveHeight(beside, target, 1, back) })! : end
+    // It leaves the bar as close to its way as possible, but not on another line.
+    const others = [...wayPoints, ...menuPoints, ...extraWays.map(({ points }) => points), ...extraMenuLines.map(({ points }) => points)]
+      .flatMap(segmentsOf)
+      .filter((part) => part.bottom - part.top <= 1 && part.left < columnLeft[1]! && part.right > left)
+      .map(({ top, bottom }) => (top + bottom) / 2)
+    const [top, bottom] = [barTop(bar) + 4, barBottom(bar) - 4]
+    const heightsOfBar = [across, ...Array.from({ length: Math.floor((bottom - top) / 2) + 1 }, (_, index) => top + index * 2)]
+      .filter((height) => height >= top && height <= bottom)
+      .sort((a, b) => Math.abs(a - across) - Math.abs(b - across))
+    const start = heightsOfBar.find((height) => others.every((other) => Math.abs(other - height) >= 3)) ?? heightsOfBar[0]!
+    const turn = (gap: number, a: number, b: number): Spot[] => {
+      if (a === b) {
+        return []
+      }
+      const at = giveX({ gap, from: a, to: b, track: 0 })
+      return [{ x: at, y: a }, { x: at, y: b }]
+    }
+    const points = [{ x: left, y: start }, ...turn(1, start, across), ...turn(back, across, end), { x: side(target, back), y: end }]
+    extraMenuLines.push({ id, from, to, points, automatic, label: null })
+  }
   const lettersIn = (gap: number): number => Math.min(LABEL_MAX, Math.floor((roomIn(gap) - 10) / LABEL_CHAR))
   const extraLabels = placeLabels(
     extraWays.map(({ way, points }) => {
@@ -525,7 +559,7 @@ export function routeLinks(input: Input): Routed {
         points: isAtEnd ? [...points].reverse() : points
       }
     }),
-    [...wayPoints, ...menuPoints],
+    [...wayPoints, ...menuPoints, ...extraMenuLines.map(({ points }) => points)],
     (gap) => ({ left: gapLeft.get(gap)!, width: roomIn(gap) }),
     labelAreas
   )
@@ -562,7 +596,7 @@ export function routeLinks(input: Input): Routed {
       ])
     ),
     lines,
-    extra: extraWays.map(({ way, points }, index) => lineOf(way, points, extraLabels[index]!)),
+    extra: [...extraWays.map(({ way, points }, index) => lineOf(way, points, extraLabels[index]!)), ...extraMenuLines],
     columnLeft,
     rowTop,
     rowHeight,
