@@ -157,6 +157,25 @@ describe('the models of AWS Amplify', () => {
         'changes Bike for all',
         'reads Ride for all'
       ])
+      // The action can have another name, and then an `if` inside its case is about something else.
+      const named = '  const { action: name, bike } = event'
+      const inCase = ['      await putItem(table.bikes, bike)', "      if (bike.type === 'electric') await putItem(table.rides, bike.ride)"]
+      const both = ['changes Bike for all', 'changes Ride for all']
+      expect(inHandler(named, '  switch (name) {', "    case 'addBike':", ...inCase, '  }')).toEqual(both)
+      expect(inHandler(named, "  if (name === 'addBike') {", ...inCase, '  }')).toEqual(both)
+    })
+
+    it('keep the action around a case that looks at something else', () => {
+      expect(
+        inHandler(
+          '  switch (event.action) {',
+          "    case 'addRide':",
+          '      switch (event.size) {',
+          "        case 'big': if (event.action === 'addRide') await putItem(table.rides, event.ride)",
+          '      }',
+          '  }'
+        )
+      ).toEqual(['changes Ride for addRide'])
     })
   })
 

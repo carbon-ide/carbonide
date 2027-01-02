@@ -116,8 +116,8 @@ function readModels({ sources, code }: Input): DataModel[] {
 /** An endpoint can have the same name, but the text of a request to it is its address, so it names no action. */
 const isCloudHandler = ({ label, file }: CodeNode): boolean => label === 'handler' && !PAGES_API.test(file)
 
-/** What a `switch`, or an `if` with one text, looks at to find the action. Null for every other one. */
-function actionSubject(node: ts.Node): string | null {
+/** What a `switch`, or an `if` with one text, looks at. Null for every other one. */
+function subjectOf(node: ts.Node): ts.Expression | null {
   const subject = ts.isSwitchStatement(node)
     ? node.expression
     : ts.isIfStatement(node) &&
@@ -126,7 +126,13 @@ function actionSubject(node: ts.Node): string | null {
         ts.isStringLiteralLike(node.expression.right)
       ? node.expression.left
       : null
-  return subject && ACTION_NAMES.has(calledName(plain(subject)) ?? '') ? plain(subject).getText() : null
+  return subject && plain(subject)
+}
+
+/** The same, but only when its name says that it is the action. */
+function actionSubject(node: ts.Node): string | null {
+  const subject = subjectOf(node)
+  return subject && ACTION_NAMES.has(calledName(subject) ?? '') ? subject.getText() : null
 }
 
 /** Whether the code never goes on after this statement. */
@@ -170,10 +176,18 @@ function actionsAt(node: ts.Node): string[] | null {
   let child = node
   for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
     let outer: string[] | null = null
-    if (ts.isCaseClause(parent) && child !== parent.expression && actionSubject(parent.parent.parent) !== null) {
-      outer = actionsOfCase(parent)
-    } else if (ts.isIfStatement(parent) && child === parent.thenStatement && actionSubject(parent) !== null) {
-      outer = [((parent.expression as ts.BinaryExpression).right as ts.StringLiteralLike).text]
+    /** The `switch` or the `if` that decides whether the code runs. */
+    let chooser: ts.Node | null = null
+    if (ts.isCaseClause(parent) && child !== parent.expression) {
+      chooser = parent.parent.parent
+      outer = actionSubject(chooser) === null ? null : actionsOfCase(parent)
+    } else if (ts.isIfStatement(parent) && child === parent.thenStatement) {
+      chooser = parent
+      outer = actionSubject(parent) === null ? null : [((parent.expression as ts.BinaryExpression).right as ts.StringLiteralLike).text]
+    }
+    if (chooser && subjectOf(chooser) && actionSubject(chooser) === null) {
+      // The action can have another name here, and then what was found inside is about something else.
+      found = null
     }
     if (outer) {
       // Code inside two of them only runs for the actions that both have.
