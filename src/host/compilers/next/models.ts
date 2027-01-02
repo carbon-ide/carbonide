@@ -192,11 +192,16 @@ function actionsOfCase(clause: ts.CaseClause): string[] | null {
   return found.sort()
 }
 
-/** Whether an action goes on after a statement. Only an `if` for an action, with each `else if` of it, tells them apart. */
+/** Whether an action goes on after a statement. An `if` for an action has one way for it, and any other `if` has two. */
 function goesOn(own: ts.Statement | undefined, action: string): boolean {
-  return own && ts.isIfStatement(own) && actionSubject(own) !== null
-    ? goesOn(textOf(own) === action ? own.thenStatement : own.elseStatement, action)
-    : !leaves(own)
+  if (own && ts.isBlock(own)) {
+    return own.statements.every((inner) => goesOn(inner, action))
+  }
+  if (!own || !ts.isIfStatement(own)) {
+    return !leaves(own)
+  }
+  const isFor = actionSubject(own) === null ? null : textOf(own) === action
+  return (isFor !== false && goesOn(own.thenStatement, action)) || (isFor !== true && goesOn(own.elseStatement, action))
 }
 
 /** The only actions that some code of a handler runs for. Null when it can run for any. */

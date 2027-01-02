@@ -203,6 +203,14 @@ describe('the models of AWS Amplify', () => {
       [
         "switch (event.size) { default: if (event.action === 'addRide') return putItem(table.rides, event.ride); await putItem(table.bikes, event.bike) }",
         'saveRide'
+      ],
+      [
+        "if (!event.ride) { return null } else if (event.action === 'addRide') { return putItem(table.rides, event.ride) } await putItem(table.bikes, event.bike)",
+        'saveRide'
+      ],
+      [
+        "if (event.action === 'addRide') { await putItem(table.rides, event.ride) } else { if (event.action === 'saveRide') return null } await putItem(table.bikes, event.bike)",
+        'addRide'
       ]
     ])('know which actions are left after an `if` in `%s`', (code, actions) => {
       expect(inHandler('  switch (event.action) {', "    case 'addRide':", "    case 'saveRide':", `      ${code}`, '      return null', '  }')).toEqual([
