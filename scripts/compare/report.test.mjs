@@ -57,6 +57,17 @@ it('has every case of every editor, and where Carbonide is slower', () => {
   expect(text).not.toContain('less than the 5')
 })
 
+it('leaves out a repeat that could not begin as its case says, and names it', () => {
+  const failed = (name) => ({ editor: 'carbonide', size: 'small', case: name, problem: 'it was not open' })
+  const text = report(result([row('carbonide', 'running'), failed('running'), row('zed', 'running'), failed('second'), failed('second'), row('zed', 'second')]))
+  expect(text).toContain('| App already running | Carbonide | 0.10 s (0.10 to 0.10) |')
+  expect(text).toContain('| Second open | Carbonide | not measured |')
+  expect(text).toContain('- Carbonide, app already running, small project: it was not open (1 repeat)')
+  expect(text).toContain('- Carbonide, second open, small project: it was not open (2 repeats)')
+  expect(text).not.toContain('not reached')
+  expect(text).toContain('In no case that was measured.')
+})
+
 it('compares nothing without another editor, and says when there are too few repeats', () => {
   const alone = result([row('carbonide', 'first')], { repeats: 2 })
   expect(slowerCases(alone)).toEqual([])

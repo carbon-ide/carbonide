@@ -127,11 +127,19 @@ async function quit({ of, ended }) {
   await wait(1000)
 }
 
-/** Waits until the project is on the screen and the editor has nothing left to do, such as saving. */
+/** Waits until the project is on the screen and the editor has nothing left to do, such as saving. Says whether the project was seen. */
 async function settle(app, name, limitMs) {
   const window = await until(screen, (look) => lineWith(look, name), { from: app.from, limitMs })
-  const isIdle = await untilIdle(app.of, { limitMs })
-  return window !== null && isIdle
+  if (!(await untilIdle(app.of, { limitMs }))) {
+    console.log(`  The editor was never idle after it was started with ${name}.`)
+  }
+  return window !== null
+}
+
+/** Keeps what is on the screen. It is only there to find out why, so the measurements go on without it. */
+async function takePicture(name) {
+  spawn('screencapture', ['-x', join(results, `${name}-${Date.now()}.png`)], { stdio: 'ignore' }).on('error', () => undefined)
+  await wait(1000)
 }
 
 /** The first start of an editor can ask for an account or download something. A person does that once. */
@@ -164,7 +172,21 @@ ${editor.name} opens now with a new profile. Please do this once:
   writeFileSync(note, editor.version)
 }
 
-/** One start of an editor, in one of the cases. */
+/** Brings an editor with the other project to the front. Gives what went wrong, or null. */
+async function setUpRunning(app, limitMs) {
+  if (!(await settle(app, OTHER_PROJECT, limitMs))) {
+    return 'the other project was not seen on the screen'
+  }
+  try {
+    await screen.command('activate', { pid: app.of.pid })
+  } catch (error) {
+    return error.message
+  }
+  await wait(500)
+  return null
+}
+
+/** One start of an editor, in one of the cases. It has only a `problem` when the case could not begin as it should. */
 async function trial(editor, { size, project, other, name, measure }) {
   const { limitMs, name: projectName } = SIZES[size]
   copyProfile(name === 'first' ? join(profiles, editor.id) : join(opened, `${editor.id}-${size}`), live)
@@ -172,19 +194,19 @@ async function trial(editor, { size, project, other, name, measure }) {
   const app = launch(editor, name === 'running' ? other : project)
   let { from } = app
   if (name === 'running') {
-    await settle(app, OTHER_PROJECT, limitMs)
-    await screen.command('activate', { pid: app.of.pid })
-    await wait(500)
+    const problem = await setUpRunning(app, limitMs)
+    if (problem) {
+      await takePicture(`${editor.id}-${size}-${name}`)
+      await quit(app)
+      return { problem }
+    }
     from = await openFolder(screen, project)
   }
   const { isComplete, ...times } = await measure(screen, { from, project: projectName, limitMs, asksDefinition: !editor.hasMap })
   const isIdle = await untilIdle(app.of, { limitMs })
   const memory = memoryOf(app.of)
   if (!isComplete) {
-    const picture = join(results, `${editor.id}-${size}-${name}-${Date.now()}.png`)
-    // It is only there to find out why, so the measurements go on without it.
-    spawn('screencapture', ['-x', picture], { stdio: 'ignore' }).on('error', () => undefined)
-    await wait(1000)
+    await takePicture(`${editor.id}-${size}-${name}`)
   }
   const steps = editor.hasMap ? lastMapSteps(readFileSync(join(base, `${editor.id}.log`), 'utf8'), projectName) : []
   await quit(app)
@@ -193,12 +215,18 @@ async function trial(editor, { size, project, other, name, measure }) {
 
 /** All times of one case. Carbonide starts twice, because an open file covers its map. */
 async function measureCase(editor, where) {
+  const about = { editor: editor.id, size: where.size, case: where.name }
+  if (where.name !== 'first' && !existsSync(join(opened, `${editor.id}-${where.size}`))) {
+    return { ...about, problem: 'the project was not seen on the screen when it was opened once before' }
+  }
   const used = await trial(editor, { ...where, measure: measureUse })
-  const map = editor.hasMap ? await trial(editor, { ...where, measure: measureMap }) : null
+  const map = editor.hasMap && !used.problem ? await trial(editor, { ...where, measure: measureMap }) : null
+  const problem = used.problem ?? map?.problem
+  if (problem) {
+    return { ...about, problem }
+  }
   return {
-    editor: editor.id,
-    size: where.size,
-    case: where.name,
+    ...about,
     ...used,
     ...(map && { understood: map.understood, error: Math.max(used.error, map.error), isIdle: used.isIdle && map.isIdle, steps: map.steps })
   }
@@ -261,11 +289,15 @@ async function main() {
       copyProfile(join(profiles, editor.id), live)
       await screen.command('watch')
       const app = launch(editor, project)
-      if (!(await settle(app, SIZES[size].name, SIZES[size].limitMs))) {
-        console.log('  The project was not seen on the screen, or the editor was never idle.')
+      const isOpen = await settle(app, SIZES[size].name, SIZES[size].limitMs)
+      if (!isOpen) {
+        console.log('  The project was not seen on the screen, so only the first open is measured.')
+        await takePicture(`${editor.id}-${size}-before`)
       }
       await quit(app)
-      copyProfile(live, join(opened, `${editor.id}-${size}`))
+      if (isOpen) {
+        copyProfile(live, join(opened, `${editor.id}-${size}`))
+      }
     }
     for (let round = 0; round < options.repeats; round += 1) {
       // Another editor is the first one in each round, so none always has the coolest computer.
@@ -276,7 +308,8 @@ async function main() {
           result.rows.push({ round, ...row })
           writeFileSync(`${file}.json`, `${JSON.stringify(result, null, 2)}\n`)
           const text = (ms) => (ms === null ? 'not reached' : `${(ms / 1000).toFixed(2)} s`)
-          console.log(`${editor.name}, ${size}, ${CASES[name].toLowerCase()}, ${round + 1} of ${options.repeats}: window ${text(row.window)}, files ${text(row.files)}, understood ${text(row.understood)}, ${row.memory ?? '?'} MB`)
+          const outcome = row.problem ? `left out, because ${row.problem}` : `window ${text(row.window)}, files ${text(row.files)}, understood ${text(row.understood)}, ${row.memory ?? '?'} MB`
+          console.log(`${editor.name}, ${size}, ${CASES[name].toLowerCase()}, ${round + 1} of ${options.repeats}: ${outcome}`)
         }
       }
     }

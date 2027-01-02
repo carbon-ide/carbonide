@@ -1,4 +1,5 @@
-// Turns the measured times into the tables. It leaves out nothing: a step that was not reached is in the table too.
+// Turns the measured times into the tables. It hides nothing: a step that was not reached is in the table too, and a
+// repeat that could not begin is named below.
 
 export const CASES = {
   first: 'First open',
@@ -60,9 +61,20 @@ export function slowerCases({ editors, sizes, rows }) {
   )
 }
 
-/** `rows` has one entry for each repeat of each case. */
+/** The repeats that could not begin as their case says, such as without the other project. Each reason is there once. */
+function leftOut({ editors, rows }) {
+  const counts = new Map()
+  for (const { editor, size, case: name, problem } of rows.filter((row) => row.problem)) {
+    const text = `${editors.find(({ id }) => id === editor).name}, ${CASES[name].toLowerCase()}, ${size} project: ${problem}`
+    counts.set(text, (counts.get(text) ?? 0) + 1)
+  }
+  return [...counts].map(([text, count]) => `- ${text} (${count} ${count === 1 ? 'repeat' : 'repeats'})`)
+}
+
+/** `rows` has one entry for each repeat of each case. One with a `problem` has no times, and is only named. */
 export function report(result) {
-  const { computer, editors, missing, sizes, rows, startedAt, repeats } = result
+  const { computer, editors, missing, sizes, startedAt, repeats } = result
+  const rows = result.rows.filter(({ problem }) => !problem)
   const lines = [
     `Measured on ${startedAt.slice(0, 10)}. ${computer}`,
     '',
@@ -87,8 +99,12 @@ export function report(result) {
   if (neverIdle > 0) {
     lines.push('', `In ${neverIdle} of ${rows.length} repeats the editor was never idle, so its memory was read while it still worked.`)
   }
+  const out = leftOut(result)
+  if (out.length > 0) {
+    lines.push('', 'These repeats are not in the tables, because they could not begin as their case says:', '', ...out)
+  }
   if (editors.some(({ id }) => id === 'carbonide') && editors.length > 1) {
-    const slower = slowerCases(result)
+    const slower = slowerCases({ ...result, rows })
     lines.push('', '### Where Carbonide is slower', '')
     lines.push(
       ...(slower.length === 0

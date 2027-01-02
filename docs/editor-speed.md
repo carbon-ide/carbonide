@@ -48,6 +48,7 @@ Everything is in `~/Library/Caches/carbonide-compare`. The tables and every sing
 - **Accuracy.** macOS gives up to 60 pictures a second, and reading the text of one takes longer than that. The tool notes the first picture that it skipped, and prints the largest error under the tables. The time to react to a picture, for example before a click, is in the times of every editor. A click is repeated after 1 second and F12 after half a second.
 - **Memory.** The sum for all processes of the app, as in the Activity Monitor, once they use less than a tenth of one processor for 6 seconds. That is after the file was opened and, in the others, after go to definition, so the language server counts.
 - **Repeats.** 5 for each case, with the median and the range. Each round starts with another editor. Before that, each editor opens the project once without being measured, so the system has the files of all of them in memory.
+- **Left out.** When the project was not seen in that open before, the second open and the app already running are not measured. A repeat also does not count when the other project was not seen or the editor did not come to the front. The tool names all of these under the tables.
 - **Carbonide starts twice for each repeat.** An open file covers the map, so the map has a start of its own.
 
 ### Projects

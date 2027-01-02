@@ -185,7 +185,14 @@ func run(_ command: [String: Any], _ watcher: Watcher) async throws {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
     case "activate":
-        NSRunningApplication(processIdentifier: pid_t(try number(command, "pid")))?.activate(options: [.activateAllWindows])
+        // macOS can refuse this or need a moment. The next keys go to the app in front, so it has to be the right one.
+        let app = NSRunningApplication(processIdentifier: pid_t(try number(command, "pid")))
+        for _ in 0..<50 {
+            if app?.isActive == true { return }
+            _ = app?.activate(options: [.activateAllWindows])
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard app?.isActive == true else { throw Failure(text: "the editor did not come to the front") }
     case "quit":
         NSRunningApplication(processIdentifier: pid_t(try number(command, "pid")))?.terminate()
     default:
