@@ -30,10 +30,11 @@ export function summary(values, unit, show = String) {
   return `${show(median(reached))} ${unit} (${show(reached[0])} to ${show(reached.at(-1))})${missed > 0 ? `, not reached in ${missed} of ${values.length}` : ''}`
 }
 
-/** What Carbonide wrote about the project that it opened last. Another one can be open before. */
-export function lastMapSteps(log) {
+/** What Carbonide wrote about this project, when it is the one that it opened last. Another one can be open before. */
+export function lastMapSteps(log, project) {
   const lines = log.split('\n').filter((line) => line.startsWith('[map]'))
-  return lines.slice(Math.max(0, lines.findLastIndex((line) => line.startsWith('[map] Opening'))))
+  const start = lines.findLastIndex((line) => line.startsWith('[map] Opening'))
+  return lines[start] === `[map] Opening ${project}` ? lines.slice(start) : []
 }
 
 const valuesOf =(rows, measure) => rows.map((row) => row[measure] ?? null)

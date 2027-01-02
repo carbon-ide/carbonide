@@ -186,7 +186,7 @@ async function trial(editor, { size, project, other, name, measure }) {
     spawn('screencapture', ['-x', picture], { stdio: 'ignore' }).on('error', () => undefined)
     await wait(1000)
   }
-  const steps = editor.hasMap ? lastMapSteps(readFileSync(join(base, `${editor.id}.log`), 'utf8')) : []
+  const steps = editor.hasMap ? lastMapSteps(readFileSync(join(base, `${editor.id}.log`), 'utf8'), projectName) : []
   await quit(app)
   return { ...times, isIdle, memory, steps }
 }

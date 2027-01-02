@@ -4,8 +4,12 @@ import { lastMapSteps, median, report, slowerCases, summary } from './report.mjs
 
 it('takes only the steps of the project that Carbonide opened last', () => {
   const log = `${MAP_OPENING} other\n[map] Ready: other\n[memory] 1 MB\n${MAP_OPENING} one\n[map] Ready: one\n`
-  expect(lastMapSteps(log)).toEqual([`${MAP_OPENING} one`, '[map] Ready: one'])
-  expect(lastMapSteps('')).toEqual([])
+  expect(lastMapSteps(log, 'one')).toEqual([`${MAP_OPENING} one`, '[map] Ready: one'])
+  expect(lastMapSteps('', 'one')).toEqual([])
+})
+
+it('takes no steps of another project when the measured one was never opened', () => {
+  expect(lastMapSteps(`${MAP_OPENING} other\n[map] Ready: other\n`, 'one')).toEqual([])
 })
 
 const row = (editor, name, times) => ({ editor, size: 'small', case: name, window: 100, files: 200, understood: 300, memory: 500, error: 40, isIdle: true, ...times })
