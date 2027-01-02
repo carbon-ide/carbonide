@@ -189,6 +189,22 @@ describe('cloud functions and queues of AWS Amplify', () => {
     expect(sendWith("'RequestResponse'", 'null')).toEqual([`invoke requests handler -> ${file} handler`])
   })
 
+  it('takes an action that the handler has no case for as a request without an action', () => {
+    const file = 'amplify/functions/data/handler.ts'
+    const code = [
+      'export const handler = async (event) => respond(200, await charge(event))',
+      'function respond(status, body) {}',
+      'async function charge(event) {}'
+    ]
+    const options = "FunctionName: outputs.custom.dataFunctionName, Payload: JSON.stringify({ type: 'card' })"
+    for (const asking of [
+      [...AMPLIFY['lib/data.ts'].slice(0, 3), "export async function pay() { return invoke({ type: 'card' }) }"],
+      [`export async function pay() { return client.send(new InvokeCommand({ ${options} })) }`]
+    ]) {
+      expect(waysOf(graphOf({ ...AMPLIFY, [file]: code, 'lib/data.ts': asking }))).toEqual([`pay requests handler -> ${file} handler`])
+    }
+  })
+
   it('does not take a helper for what an action does', () => {
     const withCases = (...cases: string[]): string[] => {
       const [first, second, , , ...others] = AMPLIFY['amplify/functions/data/handler.ts']

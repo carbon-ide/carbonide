@@ -339,10 +339,11 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       const file = lambda ? handlers.get(lambda) : undefined
       return file === undefined ? null : topLevel(file, 'handler')
     }
-    /** The functions that a cloud function runs for an action. */
-    const forAction = (handler: CodeNode, action: string): CodeNode[] => {
+    /** The functions that a cloud function runs for an action. Null when it has no case for it. */
+    const forAction = (handler: CodeNode, action: string): CodeNode[] | null => {
       const all = functionNodeAt(handler)
       const own = new Set<ts.Node>()
+      let hasCase = false
       /** Whether the case sends a command or uses a model itself, next to what it calls. */
       let worksHere = false
       const addCalls = (node: ts.Node): void => {
@@ -360,6 +361,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       }
       visit(all, (node) => {
         if (ts.isCaseClause(node) && nameOf(node.expression) === action) {
+          hasCase = true
           // A case without statements goes on with the next one.
           const { clauses } = node.parent
           const next = clauses.slice(clauses.indexOf(node)).find(({ statements }) => statements.length > 0)
@@ -370,9 +372,13 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
           node.expression.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
           nameOf(node.expression.right) === action
         ) {
+          hasCase = true
           addCalls(node.thenStatement)
         }
       })
+      if (!hasCase) {
+        return null
+      }
       // What the rest of the function calls too is a helper, such as one that makes the answer.
       const found = new Map<string, CodeNode>()
       const helpers = new Set<string>()
@@ -435,9 +441,18 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
         const type = propertyOf(node, (name) => name === 'InvocationType')
         // `'Event'` and `InvocationType.Event` leave a job. Every other call waits for the answer.
         const kind = type && calledName(type) === 'Event' ? 'starts' : 'requests'
+        /** Without a case for the action, the request is one for the whole handler. */
+        const addAction = (from: CodeNode, action: string, at: ts.Node): void => {
+          const found = forAction(handler, action)
+          if (found) {
+            found.forEach((to) => add(from, kind, action, at, to))
+          } else {
+            add(from, kind, handler.label, at, handler)
+          }
+        }
         const own = actionIn(node)
         if (own !== null) {
-          forAction(handler, own).forEach((to) => add(sender, kind, own, node, to))
+          addAction(sender, own, node)
           return
         }
         // One function often sends the requests of all others, and each of those says what it wants.
@@ -451,7 +466,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
               const action = call.arguments.map(actionIn).find((found) => found !== null)
               if (action) {
                 isAsked = true
-                forAction(handler, action).forEach((to) => add(asking as CodeNode, kind, action, call, to))
+                addAction(asking as CodeNode, action, call)
               }
             }
           })
