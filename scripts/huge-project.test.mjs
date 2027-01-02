@@ -89,6 +89,8 @@ describe('the project of the speed test, in small', () => {
       const answer = map.affects({ file, name })
       expect(answer.pages.sort()).toEqual(pages.sort())
       expect(answer.pages.length).toBeGreaterThan(60)
+      // Otherwise the speed test would time a shorter walk than it says.
+      expect(Math.max(...answer.functions.map((found) => found.steps))).toBe(MAX_STEPS)
       expect(answer.functions.map((found) => found.steps).sort()).toEqual([...steps.values()].filter((step) => step > 0).sort())
       expect(() => map.affects({ file, name: 'missing' })).toThrow('no function missing')
     } finally {

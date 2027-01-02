@@ -13,8 +13,8 @@ export const HUGE_PROJECT = {
   usedByOnePage: 'components/bikes-0/history-list.tsx',
   /** All pages but the sign-in page show it. */
   usedByNearlyAllPages: 'components/ui/page-shell.tsx',
-  /** All pages need a signed-in user. */
-  askedFunction: { file: 'lib/auth/session.ts', name: 'requireUser' }
+  /** All pages need a signed-in user, and this is six calls below that check. So its callers go as deep as the question. */
+  askedFunction: { file: 'lib/auth/token.ts', name: 'bytesOf' }
 }
 
 const NOUNS = ['bikes', 'riders', 'stations', 'repairs', 'parts', 'orders', 'invoices', 'teams', 'routes', 'reports', 'zones', 'shifts']
@@ -206,10 +206,11 @@ export const isBot = (agent: string) => BOTS.some((bot) => agent.includes(bot))`
       `import { cookies } from 'next/headers'
 import { query } from '@/lib/db/query'
 import { SESSION } from './cookies'
+import { openToken, signatureOf } from './token'
 
 export async function getUser() {
-  const session = (await cookies()).get(SESSION)
-  return session ? query('select * from users where session = $1', [session.value]).then(([user]) => user ?? null) : null
+  const session = openToken((await cookies()).get(SESSION)?.value ?? '')
+  return session ? query('select * from users where session = $1', [session]).then(([user]) => user ?? null) : null
 }
 
 export async function requireUser() {
@@ -222,7 +223,31 @@ export async function requireUser() {
 
 export async function startSession(email: string) {
   const [session] = await query('insert into sessions (email) values ($1) returning id', [email])
-  ;(await cookies()).set(SESSION, session.id)
+  ;(await cookies()).set(SESSION, \`\${session.id}.\${signatureOf(session.id)}\`)
+}`
+    ],
+    [
+      'lib/auth/token.ts',
+      `export function bytesOf(text: string) {
+  return new TextEncoder().encode(text)
+}
+
+function digestOf(text: string) {
+  return bytesOf(text).reduce((sum, byte) => (sum * 31 + byte) % 1_000_003, 7)
+}
+
+export function signatureOf(id: string) {
+  return digestOf(id).toString(36)
+}
+
+function isSigned(id: string, signature: string) {
+  return signatureOf(id) === signature
+}
+
+/** The session that a cookie names, or null when somebody changed the cookie. */
+export function openToken(token: string) {
+  const [id, signature] = token.split('.')
+  return isSigned(id, signature) ? id : null
 }`
     ],
     [
