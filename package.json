@@ -24,7 +24,8 @@
     "test": "vitest run",
     "perf": "node scripts/perf.mjs",
     "perf:project": "node scripts/huge-project.mjs",
-    "brief-cost": "node scripts/brief-cost/index.mjs"
+    "brief-cost": "node scripts/brief-cost/index.mjs",
+    "perf:editors": "node scripts/compare-editors.mjs"
   },
   "dependencies": {
     "@lydell/node-pty": "1.2.0-beta.19",

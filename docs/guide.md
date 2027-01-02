@@ -283,6 +283,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run perf -- --huge` | Make a project with 10,000 files, measure it and compare it with [the speed goals](#speed-goals) |
 | `npm run perf:project -- <new folder>` | Only make the project with 10,000 files, for example to open it in the app |
 | `npm run brief-cost -- small=<folder>` | Fill the briefs of copies of Next.js projects with real agents, and print the tokens and the cost. It uses the plans that are signed in. `--count` only counts the briefs and starts no agent. See [What the first fill of briefs costs](brief-cost.md) |
+| `npm run perf:editors` | On a Mac, measure how fast the release build of Carbonide, Zed, Cursor and VS Code open the same projects, and print the tables. It uses the mouse and the keyboard. See [the steps](editor-speed.md) |
 | `npm run agents:list` | Write `src/host/agent-packages.json`, the versions and hashes that the app may download. Run it after an update of a vendor SDK, or with `-- --codex <version>` for another Codex. It asks the npm registry |
 | `npm run check:agents` | Start the built app without vendor packages in reach, add each agent from its real source, and check that it starts. Downloads several hundred MB. Run `npm run build` first |
 | `npm run preview` | Launch the production build |
