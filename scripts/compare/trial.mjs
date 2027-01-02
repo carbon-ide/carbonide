@@ -89,7 +89,9 @@ export async function measureUse(screen, { from, project, limitMs, asksDefinitio
 
   const row = await step((look) => wordWith(look, MARKS.file))
   const click = ({ x, y }) => screen.command('click', { x, y })
-  const opened = row && (await step((look) => lineWith(look, MARKS.start), { act: () => click(row.found) }))
+  // The row can move while the window still opens, so each click goes to where it is now.
+  const clickFile = () => click(wordWith(screen.latest(), MARKS.file) ?? row.found)
+  const opened = row && (await step((look) => lineWith(look, MARKS.start), { act: clickFile }))
   const { x, y } = opened?.found ?? {}
   const scrolled = opened && (await step((look) => wordWith(look, MARKS.call, MARKS.end), { act: () => screen.command('scroll', { x, y, lines: TO_THE_END }) }))
   if (!scrolled) {

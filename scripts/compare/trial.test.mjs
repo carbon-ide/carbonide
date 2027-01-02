@@ -62,6 +62,17 @@ describe('one start of an editor', () => {
     expect(times.files).toBeGreaterThanOrEqual(1000)
   })
 
+  it('clicks where the file is now when its row moved', async () => {
+    const moved = [PROJECT, 'A new bar', ...TREE.slice(1)]
+    const screen = fakeEditor((_time, done) => {
+      if (done.includes('scroll')) return [PROJECT, END]
+      if (!done.includes('click')) return TREE
+      return countOf(done, 'click') === 1 ? moved : [PROJECT, START]
+    })
+    expect(await use(screen, { asksDefinition: false })).toMatchObject({ isComplete: true })
+    expect(screen.done.filter(({ name }) => name === 'click').map(({ y }) => y)).toEqual([40, 60])
+  })
+
   it('keeps what was reached when a later step never comes', async () => {
     const screen = fakeEditor((time) => (time < 1300 ? [] : TREE))
     expect(await use(screen)).toMatchObject({ window: 300, files: null, understood: null, isComplete: false })
