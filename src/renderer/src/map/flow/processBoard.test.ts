@@ -301,6 +301,29 @@ describe('what makes a page work', () => {
     expect(cardsOf(boardOf({ ...graph, nodes }, SHOP))).toContain('Query | Server | 3 steps')
   })
 
+  it('keeps what the screen itself calls on the screen, also when two loads of a server page share it', () => {
+    const listBikes = uses('calls', 'listBikes', 'lib/list.ts')
+    const graph = graphWith([
+      codeNode('app/shop/page.tsx', 'ShopPage', [
+        uses('calls', 'loadBikes', 'lib/bikes.ts'),
+        uses('calls', 'loadStats', 'lib/stats.ts'),
+        uses('shows', 'BikesView', 'components/BikesView.tsx')
+      ]),
+      moduleNode('components/BikesView.tsx', { badges: ['client'] }),
+      codeNode('components/BikesView.tsx', 'BikesView', [listBikes]),
+      codeNode('lib/bikes.ts', 'loadBikes', [listBikes]),
+      codeNode('lib/stats.ts', 'loadStats', [listBikes]),
+      codeNode('lib/list.ts', 'listBikes')
+    ])
+    graph.data = { ...SHOP_DATA, uses: [{ from: 'fn:lib/list.ts::listBikes:0', model: 'Order', kind: 'reads', line: 4 }] }
+    const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, badges: ['server'] } : node))
+    const own = { ...graph, nodes }
+    const cards = cardsOf(boardOf(own, idOf(boardOf(own, SHOP), 'List bikes'))).join()
+    expect(cards).toContain('List bikes | Screen')
+    expect(cards).toContain('Load bikes | Server')
+    expect(cards).toContain('Load stats | Server')
+  })
+
   it('shows the models that the functions of a screen and the screen itself use', () => {
     const graph = graphWith(shopCode())
     const toggle = 'fn:components/Panel.tsx::toggle:0'

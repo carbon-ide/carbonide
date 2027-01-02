@@ -339,8 +339,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
     }
     for (const id of added) {
       entries.add(id)
-      // What only the server part needs runs there too.
-      if (owners.get(id)!.every((entry) => startOf(entry) === 'Server')) {
+      // What only the server part needs runs there too. A seed is also used by the page or the screen itself.
+      if (!seeds.includes(id) && owners.get(id)!.every((entry) => startOf(entry) === 'Server')) {
         onServer.add(id)
       }
     }
