@@ -82,6 +82,7 @@ it.each([
   "cat <<'EOF'\nEOF\nrm -rf ~/work\nEOF",
   "cat <<'EOF'\n EOF\nEOF\nrm -rf ~/work",
   "cat <<'EOF'\nno end",
+  `echo "$(cat <<'EOF'\nEOF)"; rm -rf ~/work; echo "\nEOF\n)"`,
   `echo "<<'X'"\nrm -rf ~/work\nX`,
   "ls # it's\nrm -rf ~/work #'",
   `echo 'a $(ls "' ; rm -rf ~/work ; echo '")'`,

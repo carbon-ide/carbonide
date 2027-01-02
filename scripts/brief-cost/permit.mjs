@@ -142,12 +142,16 @@ function readCommand(text) {
         return isInner || heredocs.length > 0 ? null : commands
       }
       if (isInner && take(/\)/y)) {
-        return heredocs.length > 0 ? null : commands
+        return commands
       }
       const command = commands.at(-1)
       const before = at
       const heredoc = take(/<<(-?)[ \t]*(['"])(\w+)\2(?=[\s;|&>)]|$)/y)
       if (heredoc) {
+        if (isInner) {
+          // In `$(…)`, bash also ends the text at `EOF)`.
+          return null
+        }
         heredocs.push({ marker: heredoc[3], hasTabs: heredoc[1] === '-' })
         continue
       }
