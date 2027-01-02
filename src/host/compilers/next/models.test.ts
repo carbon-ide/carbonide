@@ -189,6 +189,20 @@ describe('the models of AWS Amplify', () => {
       ).toEqual(['changes Ride for addRide'])
     })
 
+    it.each([
+      [
+        "if (event.action === 'addRide') { await putItem(table.rides, event.ride) } else { await putItem(table.bikes, event.bike) }",
+        'saveRide'
+      ],
+      ["if (event.action === 'addRide') return putItem(table.rides, event.ride); await putItem(table.bikes, event.bike)", 'saveRide'],
+      ["if (event.action === 'addRide') await putItem(table.rides, event.ride); await putItem(table.bikes, event.bike)", 'addRide, saveRide']
+    ])('know which actions are left after an `if` in `%s`', (code, actions) => {
+      expect(inHandler('  switch (event.action) {', "    case 'addRide':", "    case 'saveRide':", `      ${code}`, '      return null', '  }')).toEqual([
+        `changes Bike for ${actions}`,
+        'changes Ride for addRide'
+      ])
+    })
+
     it('keep the action inside a check of something else', () => {
       const cases = [
         '    switch (event.action) {',

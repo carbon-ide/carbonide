@@ -173,9 +173,19 @@ function actionsOfCase(clause: ts.CaseClause): string[] | null {
   return found.sort()
 }
 
+/** The actions of each `if` right before some code that never goes on to it, such as `if (action === 'add') return`. */
+function actionsLeftBefore(child: ts.Node, parent: ts.Node): string[] {
+  const statements: readonly ts.Node[] = ts.isBlock(parent) || ts.isCaseClause(parent) ? parent.statements : []
+  return statements
+    .slice(0, Math.max(statements.indexOf(child), 0))
+    .flatMap((own) => (ts.isIfStatement(own) && actionSubject(own) !== null && leaves(own.thenStatement) ? [textOf(own)] : []))
+}
+
 /** The only actions that some code of a handler runs for. Null when it can run for any. */
 export function actionsAt(node: ts.Node): string[] | null {
   let found: string[] | null = null
+  /** Actions that the code does not run for. Only a case around it says which others there are. */
+  const without = new Set<string>()
   let child = node
   for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
     let outer: string[] | null = null
@@ -187,16 +197,21 @@ export function actionsAt(node: ts.Node): string[] | null {
     } else if (ts.isIfStatement(parent) && child === parent.thenStatement) {
       chooser = parent
       outer = actionSubject(parent) === null ? null : [textOf(parent)]
+    } else if (ts.isIfStatement(parent) && child === parent.elseStatement && actionSubject(parent) !== null) {
+      without.add(textOf(parent))
     }
+    actionsLeftBefore(child, parent).forEach((action) => without.add(action))
     if (chooser && subjectOf(chooser) && actionSubject(chooser) === null) {
       // The action can have another name here, so the code also counts for the texts of this check.
       const texts: string[] | null = ts.isCaseClause(parent) ? actionsOfCase(parent) : [textOf(parent as ts.IfStatement)]
       found = found && texts && [...new Set([...found, ...texts])].sort()
     }
     if (outer) {
+      const left = outer.filter((action) => !without.has(action))
+      const own = left.length > 0 ? left : outer
       // Code inside two of them only runs for the actions that both have.
-      const both: string[] = found?.filter((action) => outer.includes(action)) ?? []
-      found = both.length > 0 ? both : outer
+      const both: string[] = found?.filter((action) => own.includes(action)) ?? []
+      found = both.length > 0 ? both : own
     }
     child = parent
   }

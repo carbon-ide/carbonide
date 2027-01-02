@@ -282,6 +282,37 @@ describe('cloud functions and queues of AWS Amplify', () => {
     expect(waysWith('storeRide')).toEqual([...add, ...save])
   })
 
+  it('tells what a case does for one action from what it does for the others', () => {
+    const file = 'amplify/functions/data/handler.ts'
+    const waysWith = (...code: string[]): string[] =>
+      waysOf(
+        graphOf({
+          ...AMPLIFY,
+          [file]: [
+            'export const handler = async (event) => {',
+            '  switch (event.action) {',
+            "    case 'addRide':",
+            "    case 'saveRide':",
+            ...code,
+            '      return null',
+            '  }',
+            '}',
+            'async function insertRide(ride) {}',
+            'async function replaceRide(ride) {}'
+          ],
+          'lib/data.ts': [
+            ...AMPLIFY['lib/data.ts'].slice(0, 3),
+            "export async function add() { return invoke({ action: 'addRide' }) }",
+            "export async function save() { return invoke({ action: 'saveRide' }) }"
+          ]
+        })
+      )
+    const ways = [`add requests addRide -> ${file} insertRide`, `save requests saveRide -> ${file} replaceRide`]
+    const isAdd = "if (event.action === 'addRide')"
+    expect(waysWith(`${isAdd} {`, 'await insertRide(event.ride)', '} else {', 'await replaceRide(event.ride)', '}')).toEqual(ways)
+    expect(waysWith(`${isAdd} return insertRide(event.ride)`, 'await replaceRide(event.ride)')).toEqual(ways)
+  })
+
   it('asks a handler that another one calls for everything when it has no case for the action', () => {
     const waysWith = (type: string): string[] =>
       waysOf(
