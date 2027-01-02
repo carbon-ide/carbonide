@@ -266,6 +266,12 @@ describe('isGraph', () => {
       expect(isGraph({ ...EMPTY_GRAPH, data: { models: [{ ...model, fields: [{ name: 'id' }] }], uses: [] } })).toBe(false)
     })
 
+    it('names the component of a page by its id', () => {
+      expect(isGraph({ ...EMPTY_GRAPH, pageFunctions: { 'route:/shop': 'fn:lib/ShopPage.tsx::ShopPage:0' } })).toBe(true)
+      expect(isGraph({ ...EMPTY_GRAPH, pageFunctions: { 'route:/shop': null } })).toBe(false)
+      expect(isGraph({ ...EMPTY_GRAPH, pageFunctions: ['route:/shop'] })).toBe(false)
+    })
+
     it('has only known conditions', () => {
       const link = { kind: 'redirect', automatic: true, labelFrom: 'none', file: 'proxy.ts', line: 6 }
       const withCondition = (condition: string): unknown => ({

@@ -70,8 +70,9 @@ describe('a saved map', () => {
     expect([...read!.files]).toEqual([...map.files])
   })
 
-  it('keeps the models and the written names', async () => {
+  it('keeps the components of pages, the models and the written names', async () => {
     const map = smallMap('a')
+    map.graph.pageFunctions = { 'route:/shop': 'fn:a.ts::save:0' }
     map.graph.data = {
       models: [
         {

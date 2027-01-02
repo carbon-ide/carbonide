@@ -391,6 +391,7 @@ function* writeSteps(
     unreadable,
     linkGaps: graph.linkGaps,
     pageFlow: graph.pageFlow,
+    pageFunctions: graph.pageFunctions,
     data: graph.data,
     processNames: graph.processNames
   }
@@ -665,6 +666,7 @@ function readMap(db: DatabaseSync, version: string): SavedMap | null {
     })),
     ...(facts.has('linkGaps') ? { linkGaps: facts.get('linkGaps') } : {}),
     ...(facts.has('pageFlow') ? { pageFlow: facts.get('pageFlow') } : {}),
+    ...(facts.has('pageFunctions') ? { pageFunctions: facts.get('pageFunctions') } : {}),
     ...(facts.has('data') ? { data: facts.get('data') } : {}),
     ...(facts.has('processNames') ? { processNames: facts.get('processNames') } : {})
   }

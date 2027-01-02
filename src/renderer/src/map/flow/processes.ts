@@ -225,9 +225,16 @@ export function pageProcesses(index: CodeIndex, page: string): PageProcesses {
   }
   const node = index.nodes.get(page)
   const file = node?.file
+  const own = file ? entriesOf(index, file) : []
+  // The file of a page can only pass on a component of another file, which then says where that one runs.
+  const passedOn = index.graph.pageFunctions?.[page]
+  const other = passedOn === undefined ? undefined : index.nodes.get(passedOn)
+  const isClient = other !== undefined && index.nodes.get(`file:${other.file}`)?.badges.includes('client') === true
   const isServer = (id: string): boolean =>
-    PAGES_FOLDER.test(file ?? '') ? DATA_FUNCTIONS.has(index.nodes.get(id)!.label) : node?.badges.includes('server') === true
-  const found = file ? findProcesses(index, entriesOf(index, file), isServer) : { processes: [], ways: [], screen: [] }
+    PAGES_FOLDER.test(file ?? '')
+      ? DATA_FUNCTIONS.has(index.nodes.get(id)!.label)
+      : node?.badges.includes('server') === true && (!isClient || own.includes(id))
+  const found = file ? findProcesses(index, other ? [...own, other.id] : own, isServer) : { processes: [], ways: [], screen: [] }
   index.pages.set(page, found)
   return found
 }

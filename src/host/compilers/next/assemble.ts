@@ -336,6 +336,17 @@ function* assembleFrom(
     return { kind, text, line, to: found && ('fn' in found || kind === 'shows') ? idOf(found) : null }
   }
 
+  const pageFunctions = structural.flatMap(({ id, kind, file }): Array<[string, string]> => {
+    // Two files can claim one address, and only the first one has a node.
+    const shown = kind === 'route' && nodes.get(id)?.file === file ? linker.exportOf(file, 'default') : null
+    const own = shown && 'entry' in shown && shown.entry?.path !== file ? shown.entry : null
+    const to = own && idOf(own)
+    return to ? [[id, to]] : []
+  })
+  if (pageFunctions.length > 0) {
+    graph.pageFunctions = Object.fromEntries(pageFunctions)
+  }
+
   const useEdges: GraphEdge[] = []
   for (const { id, file, fun, symbol } of functions) {
     const badges: string[] = []

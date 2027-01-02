@@ -583,6 +583,34 @@ describe('what makes a page work', () => {
     expect(cardsOf(process)).toContain('/api/bikes | Server · index.ts | 2 functions')
   })
 
+  it.each([
+    ['an export from there', ["export { default } from '../../components/ShopPage'"]],
+    ['an import', ["import ShopPage from '../../components/ShopPage'", 'export default ShopPage']]
+  ])('has a map for a page that only passes on a component with %s', (_name, page) => {
+    const pageOf = (first: string, show: string): string[] => {
+      const files = {
+        'app/shop/page.tsx': page,
+        'components/ShopPage.tsx': [
+          first,
+          "import { listBikes, Bikes, Rides } from './bikes'",
+          `export default function ShopPage() { const bikes = listBikes(); return ${show} }`
+        ],
+        'components/bikes.tsx': [
+          "export function listBikes() { return fetch('/api/bikes') }",
+          'export function Bikes() { return null }',
+          'export function Rides() { return null }'
+        ],
+        'app/api/bikes/route.ts': ['export async function GET() {}']
+      }
+      const sources = Object.entries(files).map(([path, lines]): [string, string] => [path, lines.join('\n')])
+      return cardsOf(boardOf(assemble(Object.keys(files), sources, '{}'), SHOP))
+    }
+    for (const show of ['<Bikes />', '<><Bikes /><Rides /></>']) {
+      expect(pageOf("'use client'", show)).toContain('List bikes | Screen → Server | 2 steps')
+      expect(pageOf('', show)).toContain('List bikes | Server | 2 steps')
+    }
+  })
+
   it('shows everything that the handler of a wrapped endpoint does, also when it looks at a type', () => {
     const files = {
       'amplify/data/resource.ts': ['const schema = a.schema({ Bike: a.model({ name: a.string() }) })'],

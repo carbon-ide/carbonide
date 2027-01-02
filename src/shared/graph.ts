@@ -261,6 +261,11 @@ export type Graph = {
   linkGaps?: LinkGaps
   /** Missing in older data too. */
   pageFlow?: PageFlow
+  /**
+   * The component of each page whose file only passes one on, as in `export { default } from './ShopPage'`. Both are ids.
+   * Missing when every page has its own.
+   */
+  pageFunctions?: Record<string, string>
   /** Missing when the project has no models that can be read. */
   data?: ProjectData
   /** What someone called the processes and steps of pages. Nothing in Carbonide writes it yet. */
@@ -469,6 +474,10 @@ function isTexts(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string')
 }
 
+function isTextByName(value: unknown): value is Record<string, string> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && isTexts(Object.values(value))
+}
+
 function isListOf<T>(value: unknown, test: (item: T) => boolean): boolean {
   return Array.isArray(value) && value.every((item) => typeof item === 'object' && item !== null && test(item as T))
 }
@@ -568,6 +577,7 @@ export function isGraph(value: unknown): value is Graph {
     !graph.groups.every(isGraphGroup) ||
     (graph.linkGaps !== undefined && !isLinkGaps(graph.linkGaps)) ||
     (graph.pageFlow !== undefined && !isPageFlow(graph.pageFlow)) ||
+    (graph.pageFunctions !== undefined && !isTextByName(graph.pageFunctions)) ||
     (graph.data !== undefined && !isProjectData(graph.data))
   ) {
     return false
