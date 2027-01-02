@@ -3,6 +3,14 @@ import { configDefaults, defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
 const SHUTDOWN_TESTS = 'src/host/shutdown.test.ts'
+/**
+ * These do seconds of work within a limit in real time. On a computer with few CPUs, such as the ones of GitHub, the other
+ * workers can make them many times slower. So they run once all other tests are done, one file at a time. Each file has a
+ * project with its own `groupOrder` for that, because `--maxWorkers`, which CI can set, wins over a `maxWorkers` here.
+ */
+const LARGE_PROJECT_TESTS = 'src/host/compilers/next/large.test.ts'
+const MAP_TESTS = 'src/renderer/src/GraphCanvas.test.tsx'
+const WINDOW_TESTS = 'src/renderer/src/ProductWindow.test.tsx'
 
 export default defineConfig({
   plugins: [react()],
@@ -30,7 +38,7 @@ export default defineConfig({
             'src/shared/**/*.test.ts',
             'scripts/**/*.test.mjs'
           ],
-          exclude: [...configDefaults.exclude, SHUTDOWN_TESTS]
+          exclude: [...configDefaults.exclude, SHUTDOWN_TESTS, LARGE_PROJECT_TESTS]
         }
       },
       {
@@ -53,7 +61,40 @@ export default defineConfig({
           // Rendering a whole view can take many seconds on a busy computer.
           testTimeout: 20_000,
           setupFiles: ['./vitest.setup.ts', './vitest.dom-setup.ts'],
-          include: ['src/renderer/**/*.test.{ts,tsx}']
+          include: ['src/renderer/**/*.test.{ts,tsx}'],
+          exclude: [...configDefaults.exclude, MAP_TESTS, WINDOW_TESTS]
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'large-project',
+          environment: 'node',
+          testTimeout: 20_000,
+          include: [LARGE_PROJECT_TESTS],
+          sequence: { groupOrder: 2 }
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'map',
+          environment: 'jsdom',
+          testTimeout: 20_000,
+          setupFiles: ['./vitest.setup.ts', './vitest.dom-setup.ts'],
+          include: [MAP_TESTS],
+          sequence: { groupOrder: 3 }
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'window',
+          environment: 'jsdom',
+          testTimeout: 20_000,
+          setupFiles: ['./vitest.setup.ts', './vitest.dom-setup.ts'],
+          include: [WINDOW_TESTS],
+          sequence: { groupOrder: 4 }
         }
       }
     ]
