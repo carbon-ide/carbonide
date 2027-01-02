@@ -1,4 +1,5 @@
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { permits } from './permit.mjs'
@@ -24,7 +25,16 @@ it.each([
   `/bin/bash -lc "cat \\"app/[id]/page.tsx\\""`,
   'cat app/\\(shop\\)/page.tsx',
   `F=$(find . -name '*.tsx' | sort); echo "$F" | while read -r f; do echo "=== $f"; cat "$f"; done`,
-  'git status --short'
+  'git status --short',
+  `cd ${folder} && git status`,
+  `echo '$(ls "' ; echo '")'`,
+  'echo "$(cat "app/(shop)/page.tsx" | head -5)"',
+  `cat <<'A' > ${draft}; ls\nit's # text\nA\nwc -l a.ts`,
+  "grep -rn '/api/no-such-route' app | cut -d/ -f2 | tr / -",
+  "rg 'foo$' app",
+  "printf '%s\\n' a.ts",
+  'for f in *.ts\ndo\ncat "$f"\ndone',
+  `rm -f ${draft}`
 ])('allows %s', (text) => expect(command(text)).toBe(true))
 
 it.each([
@@ -54,6 +64,54 @@ it.each([
   `rm -rf ${closed}`,
   'git push',
   '/bin/bash -c "npm install"',
+  // Another script with the same end of its path.
+  `echo a | xargs node /tmp/x/${SCRIPT} status`,
+  `node docs/${SCRIPT} status a.ts`,
+  // Another folder.
+  `cd /tmp/x && node ${SCRIPT} status`,
+  'cd /tmp/x && git status',
+  'cd app && git status',
+  'cd a/b/c && rm -rf ../../../../../work',
+  'cd ~/a/b/c && rm -rf ../../../work',
+  'cd /tmp && echo x > ~/x',
+  'cd / && ls',
+  'for f in a b; do cd ..; done; ls',
+  // Commands behind a heredoc, a comment or quotes.
+  "cat <<'EOF'\nEOF\nrm -rf ~/work\nEOF",
+  "cat <<'EOF'\n EOF\nEOF\nrm -rf ~/work",
+  "cat <<'EOF'\nno end",
+  `echo "<<'X'"\nrm -rf ~/work\nX`,
+  "ls # it's\nrm -rf ~/work #'",
+  `echo 'a $(ls "' ; rm -rf ~/work ; echo '")'`,
+  // Names that change other commands, and names that run one.
+  'for HOME in /tmp/x; do git status; done',
+  'for path in /tmp/x; do ls; done',
+  'path=/tmp/x; ls',
+  'echo /tmp/x | while read PATH; do ls; done',
+  'printf -v PATH /tmp/x',
+  'f=-v; printf $f PATH',
+  "test -v 'a[`rm -rf ~/work`]'",
+  "printf '%d' 'a[$(rm -rf ~/work)]'",
+  `X='; rm -rf ~/work'; bash -c "echo $X"`,
+  `p='1e rm a.ts'; sed -n $p a.ts`,
+  // Patterns and options.
+  `rm -rf ${tmpdir()}/*`,
+  `rm -rf ${tmpdir()}/carbonide-?`,
+  'sort a.ts --o=b.ts',
+  'sort --co=sh a.ts',
+  'sort *',
+  'rg --hostname-bin ./x --hyperlink-format default a',
+  'file -C -m a',
+  'mktemp ~/draft.XXXX',
+  // Reading elsewhere.
+  'cat ~/.ssh/id_rsa',
+  'grep -r token ~',
+  'cat /etc/passwd',
+  'grep --file=/etc/passwd a.ts',
+  `cat ${'../'.repeat(40)}secret`,
+  'X=/etc; cat $X/passwd',
+  'cat "$HOME/.ssh/id_rsa"',
+  'cat /et*/passwd',
   ''
 ])('denies %s', (text) => expect(command(text)).toBe(false))
 
@@ -66,4 +124,30 @@ it('allows drafts in the temporary folder, but no edits of a project and no read
   expect(file('delete', draft)).toBe(false)
   expect(command('ls', { grant: 'network' })).toBe(false)
   expect(permits({ tool: 'WebFetch', detail: 'https://example.com' }, folder, closed)).toBe(false)
+  // The adapter leaves the subject out when it cannot show all of the command.
+  expect(permits({ tool: 'Bash', detail: 'ls\nrm a.ts' }, folder, closed)).toBe(false)
+})
+
+it('checks a command in the folder that it runs in', () => {
+  const inCursor = (place) => permits({ tool: 'Shell', subject: { kind: 'command', text: 'git status', rest: `in ${place}` } }, folder, closed)
+  expect(inCursor(folder)).toBe(true)
+  expect(inCursor('/tmp/x')).toBe(false)
+  expect(command(`node ../${SCRIPT} status`, { folder: join(folder, 'app') })).toBe(true)
+  expect(command(`node ${SCRIPT} status`, { folder: '/tmp/x' })).toBe(false)
+  expect(command('ls', { folder: homedir() })).toBe(false)
+})
+
+it.skipIf(process.platform === 'win32')('does not follow a link out of the project', () => {
+  const root = mkdtempSync(join(tmpdir(), 'carbonide-permit-'))
+  try {
+    mkdirSync(join(root, 'app'))
+    symlinkSync('/etc', join(root, 'app/link'))
+    const reads = (text) => permits({ tool: 'Bash', subject: { kind: 'command', text, rest: '' } }, root)
+    expect(reads('cat app/link/passwd')).toBe(false)
+    expect(reads('ls app/link/../usr')).toBe(false)
+    expect(reads('ls app')).toBe(true)
+    expect(permits({ tool: 'Read', subject: { kind: 'read', text: join(root, 'app/link/passwd'), rest: '' } }, root)).toBe(false)
+  } finally {
+    rmSync(root, { recursive: true })
+  }
 })
