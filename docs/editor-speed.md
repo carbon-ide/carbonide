@@ -19,9 +19,10 @@ Then write here where Carbonide is slower, which step takes the time, and what w
 1. Install the editors that you want to compare, and the command line tools of Xcode with `xcode-select --install`. The tool installs nothing. It leaves out an editor that is missing, and says so.
 2. Make the release build of Carbonide with `npm ci`, `npm run build` and `npm run dist`. The tool takes the one in `release/` first, and then an installed one. `--carbonide <path>` names another.
 3. Set macOS to English, because the tool looks for the Cancel button of the dialog that opens a folder. Plug in the Mac, and quit all editors and other programs.
-4. Run `npm run perf:editors` in the Terminal app. At the first start, macOS asks for two permissions for Terminal: Screen & System Audio Recording, and Accessibility. Allow both, quit Terminal, and run it again.
-5. Zed, Cursor and VS Code each open once with a new profile. The tool prints what to do there, such as closing the welcome page. This happens again only after an update of the editor, or with `--prepare`.
-6. Do not touch the mouse or the keyboard until the tables are there. With everything, the tool starts the editors 237 times.
+4. Compare the options of VS Code and Cursor with `code --help` and `cursor --help`, see [Settings](#settings).
+5. Run `npm run perf:editors` in the Terminal app. At the first start, macOS asks for two permissions for Terminal: Screen & System Audio Recording, and Accessibility. Allow both, quit Terminal, and run it again.
+6. Zed, Cursor and VS Code each open once with a new profile. The tool prints what to do there, such as closing the welcome page. This happens again only after an update of the editor, or with `--prepare`.
+7. Do not touch the mouse or the keyboard until the tables are there. With everything, the tool starts the editors 237 times.
 
 For a first try, use `npm run perf:editors -- --sizes small --repeats 1`. `--editors carbonide,zed` measures only these two.
 
@@ -66,10 +67,16 @@ Each one gets two more files, `speedcheck.ts` and `lib/speed/target.ts`, with th
 Every editor has its default settings and no added extensions. These questions would cover the project or stop the language server, so they are answered before:
 
 - VS Code and Cursor start with `--disable-workspace-trust`, `--skip-welcome` and `--skip-release-notes`.
-- Zed has `session.trust_all_worktrees` in its settings.
+- Zed has `session.trust_all_worktrees` in its settings. Without it, [a new project starts in Restricted Mode](https://zed.dev/docs/worktree-trust), which has no language servers. It only answers a question, like `--disable-workspace-trust` in VS Code.
 - Carbonide has the answer "Not now" to the question about its skills.
 
-The options of the other editors are written from memory and were not checked against their current versions.
+The options were looked up online on January 2, 2027:
+
+- Zed documents [`--user-data-dir`](https://zed.dev/docs/reference/cli).
+- VS Code documents [`--user-data-dir` and `--extensions-dir`](https://code.visualstudio.com/docs/configure/command-line), and `--disable-workspace-trust` exists. `--skip-welcome` and `--skip-release-notes` were not found in the official documentation.
+- The options of Cursor were not checked.
+
+So compare them with what `code --help` and `cursor --help` print before the first run. The tool has them in `scripts/compare/editors.mjs`.
 
 ## Which step takes the time
 
@@ -77,15 +84,7 @@ When Carbonide is slower until its map, the tool prints the lines that start wit
 
 ## IDX, now Firebase Studio
 
-It runs in the browser on computers of Google, so its times include the network and the start of a machine. The tool does not measure it, and it never goes into the tables above.
-
-**Check first whether it can still be used.** As far as we know, Google announced in 2026 that it ends on March 22, 2027, and that nobody can make new workspaces since June 2026. This could not be checked online when this page was written. Look at <https://firebase.studio>. Without an older workspace there is then nothing to measure.
-
-If it works, put the projects on GitHub, import them, and take the times from a screen recording of the browser. Write down the browser and the connection too.
-
-| Case | Project | Window | Files usable | Go to definition works |
-| --- | --- | --- | --- | --- |
-| | | | | |
+It is not in the comparison. [Google closes Firebase Studio on March 22, 2027](https://firebase.google.com/docs/studio/migrating-project), and new workspaces and sign-ups ended on June 22, 2026.
 
 ## Code
 
