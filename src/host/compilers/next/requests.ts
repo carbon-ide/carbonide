@@ -3,6 +3,7 @@ import * as ts from 'typescript'
 import type { GraphNode, ModelUse, NodeUse } from '../../../shared/graph'
 import type { Linker, NameEntry } from '../../graph/links'
 import { actionsAt, isOtherSubject } from './models'
+import { axiosMethod, knownSender, METHODS, sentBy, textsOf, UNKNOWN, type Sent, type TextPart } from './requestMethods'
 import type { Structural } from './routes'
 import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, plain, visit, type CodeNode, type SourceCode } from './sourceCode'
 
@@ -39,181 +40,8 @@ type RemoteUses = {
   unclear: ReadonlyMap<string, ReadonlySet<string>>
 }
 
-/** A part of an address that is only known when the app runs is null. */
-type TextPart = string | null
 const FETCHES = /fetch|request|axios|swr/i
-const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
-/** More ways to write one address than this are not followed. */
-const MAX_ADDRESSES = 8
-
-type LookUp = SourceCode['lookUp']
-
-/** The value of a name where it is used. Null when it can have several, or when it is not in the code. */
-function valueOf(node: ts.Expression, lookUp: LookUp, depth: number): ts.Expression | null {
-  const found = ts.isIdentifier(node) && depth < 3 ? lookUp(node.text, node) : null
-  return found && 'value' in found ? found.value : null
-}
-
-function textsOf(node: ts.Expression, lookUp: LookUp, depth = 0): TextPart[][] {
-  const own = plain(node)
-  if (ts.isStringLiteralLike(own)) {
-    return [[own.text]]
-  }
-  if (ts.isConditionalExpression(own)) {
-    return [...textsOf(own.whenTrue, lookUp, depth), ...textsOf(own.whenFalse, lookUp, depth)]
-  }
-  const join = (left: TextPart[][], right: TextPart[][]): TextPart[][] =>
-    left.length * right.length > MAX_ADDRESSES ? [[null]] : left.flatMap((a) => right.map((b) => [...a, ...b]))
-  if (ts.isTemplateExpression(own)) {
-    return own.templateSpans.reduce(
-      (texts, { expression, literal }) => join(join(texts, textsOf(expression, lookUp, depth)), [[literal.text]]),
-      [[own.head.text]] as TextPart[][]
-    )
-  }
-  if (ts.isBinaryExpression(own) && own.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    return join(textsOf(own.left, lookUp, depth), textsOf(own.right, lookUp, depth))
-  }
-  const value = valueOf(own, lookUp, depth)
-  return value ? textsOf(value, lookUp, depth + 1) : [[null]]
-}
-
-function objectOf(node: ts.Expression, lookUp: LookUp, depth = 0): ts.ObjectLiteralExpression | null {
-  const own = plain(node)
-  const value = valueOf(own, lookUp, depth)
-  return ts.isObjectLiteralExpression(own) ? own : value && objectOf(value, lookUp, depth + 1)
-}
-
-/** `POST` for `axios.post(…)`. */
-function axiosMethod({ expression }: ts.CallExpression): string | null {
-  const isAxios = ts.isPropertyAccessExpression(expression) && nameOf(expression.expression) === 'axios'
-  const method = isAxios ? expression.name.text.toUpperCase() : ''
-  return METHODS.includes(method) ? method : null
-}
-
-/** The one method of some code, or null when there can be several. */
-function methodText(node: ts.Expression, lookUp: LookUp): string | null {
-  const [parts, ...others] = textsOf(node, lookUp)
-  return others.length === 0 && parts?.length === 1 && parts[0] ? parts[0].toUpperCase() : null
-}
-
-/** The code can still set the method of an object that has a name. */
-const isChanged = (given: ts.Expression): boolean => ts.isIdentifier(given) && given.getSourceFile().text.includes(`${given.text}.method`)
-
-/** Whether an argument can be the method of a request, as in `apiRequest(url, 'POST', body)`. */
-function canBeMethod(node: ts.Expression, lookUp: LookUp): boolean {
-  const own = plain(node)
-  const isOther =
-    ts.isNumericLiteral(own) ||
-    ts.isFunctionLike(own) ||
-    [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(own.kind) ||
-    objectOf(own, lookUp) !== null
-  return !isOther && textsOf(own, lookUp).some((parts) => parts.includes(null) || METHODS.includes(parts.join('').toUpperCase()))
-}
-
-/** Whether a value comes from who calls the function, with the value that it has when they give none. */
-function givenBy(node: ts.Expression, lookUp: LookUp, depth = 0): { otherwise: ts.Expression | null } | null {
-  const own = plain(node)
-  if (depth > 3) {
-    return null
-  }
-  if (ts.isBinaryExpression(own)) {
-    const isDefault = [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(own.operatorToken.kind)
-    const left = isDefault ? givenBy(own.left, lookUp, depth + 1) : null
-    return left && { otherwise: left.otherwise ?? own.right }
-  }
-  if (ts.isPropertyAccessExpression(own)) {
-    const object = givenBy(own.expression, lookUp, depth + 1)
-    const isEmpty = !object?.otherwise || (ts.isObjectLiteralExpression(object.otherwise) && object.otherwise.properties.length === 0)
-    return object && isEmpty ? { otherwise: null } : null
-  }
-  const found = ts.isIdentifier(own) ? lookUp(own.text, own) : null
-  if (!found || 'body' in found) {
-    return null
-  }
-  if ('value' in found) {
-    return givenBy(found.value, lookUp, depth + 1)
-  }
-  if ('owner' in found) {
-    return { otherwise: found.owner.parameters[found.parameter]?.initializer ?? null }
-  }
-  let root: ts.Node = found.element
-  while (ts.isBindingElement(root)) {
-    root = root.parent.parent
-  }
-  const isGiven = ts.isParameter(root) || (ts.isVariableDeclaration(root) && root.initializer && givenBy(root.initializer, lookUp, depth + 1))
-  return isGiven ? { otherwise: found.element.initializer ?? null } : null
-}
-
-/** The method of a request. `isFixed` is false when who calls the function can give another one. */
-type Sent = { method: string; isFixed: boolean; /** Whether the code names it. */ isNamed: boolean }
-
-/** The method that the options of a request have. Null when that is not clear. */
-function sentWith(options: ts.ObjectLiteralExpression, lookUp: LookUp, depth = 0): Sent | null {
-  let sent: Sent | null = { method: 'GET', isFixed: true, isNamed: false }
-  for (const own of options.properties) {
-    if (ts.isSpreadAssignment(own)) {
-      const more = objectOf(own.expression, lookUp)
-      const inner = more && depth < 3 ? sentWith(more, lookUp, depth + 1) : null
-      const value = plain(own.expression)
-      if (inner) {
-        sent = inner.isNamed ? inner : sent && { ...sent, isFixed: sent.isFixed && inner.isFixed }
-      } else if (givenBy(value, lookUp)) {
-        sent = sent && { ...sent, isFixed: false }
-      } else if (!(ts.isConditionalExpression(value) || ts.isBinaryExpression(value)) || value.getText().includes('method')) {
-        // `...(body ? { body } : {})` changes no method, but anything else can.
-        sent = null
-      }
-    } else if (own.name && nameOf(own.name) === 'method') {
-      const value = ts.isPropertyAssignment(own) ? own.initializer : ts.isShorthandPropertyAssignment(own) ? own.name : null
-      const given = value && givenBy(value, lookUp)
-      const method = given && !given.otherwise ? 'GET' : value && methodText(given?.otherwise ?? value, lookUp)
-      sent = method ? { method, isFixed: !given, isNamed: true } : null
-    }
-  }
-  return sent
-}
-
-/**
- * The methods that a request can have. Without one it is a `GET`, but only when all of its options are clear. A `helper` is
- * a function of the project that sends it, which can have a method of its own. Null is one whose method is not clear.
- */
-function methodsOf(call: ts.CallExpression, lookUp: LookUp, helper: Sent | null | undefined): string[] {
-  const name = calledName(call.expression) ?? ''
-  const others = call.arguments.slice(1)
-  const verb = axiosMethod(call)
-  if (verb) {
-    return [verb]
-  }
-  if (/^useSWR/.test(name)) {
-    // It gets a function that asks for the address. The one of a mutation can use any method.
-    return /^useSWR(Immutable)?$/.test(name) ? ['GET'] : []
-  }
-  if (helper?.isFixed) {
-    return [helper.method]
-  }
-  const otherwise = helper === undefined ? ['GET'] : helper ? [helper.method] : []
-  if (others.length === 0) {
-    return otherwise
-  }
-  const at = others.findIndex((own) => objectOf(own, lookUp) !== null)
-  const given = others[at]
-  const options = given && objectOf(given, lookUp)
-  if (!options || isChanged(given)) {
-    return []
-  }
-  const methodAt = options.properties.findIndex((own) => own.name && nameOf(own.name) === 'method')
-  const method = options.properties[methodAt]
-  if (options.properties.slice(methodAt + 1).some(ts.isSpreadAssignment)) {
-    return []
-  }
-  if (!method) {
-    const isClear = helper ? !others.some((own) => canBeMethod(own, lookUp)) : at === 0
-    return isClear ? otherwise : []
-  }
-  return ts.isPropertyAssignment(method)
-    ? textsOf(method.initializer, lookUp).flatMap((parts) => (parts.length === 1 && parts[0] ? [parts[0].toUpperCase()] : []))
-    : []
-}
+const isRequest = (call: ts.CallExpression): boolean => FETCHES.test(calledName(call.expression) ?? '') || axiosMethod(call) !== null
 
 type Endpoint = { file: string; segments: string[] }
 
@@ -350,7 +178,7 @@ export function readRemoteUses({ structural, basePath, files, sources, nodes, co
   }
   const sentByHelper = new Map<string, Sent | null | undefined>()
   /**
-   * The method that a function of the project sends a request with. Null when that is not clear, and undefined when it sends
+   * How a function of the project takes the method of its request. Null when that is not clear, and undefined when it sends
    * none for who calls it.
    */
   const sentFrom = (helper: CodeNode): Sent | null | undefined => {
@@ -363,63 +191,46 @@ export function readRemoteUses({ structural, basePath, files, sources, nodes, co
     if (ts.isSourceFile(all)) {
       return null
     }
+    const names = new Set<string>()
+    visit(all, (node) => {
+      if ((ts.isParameter(node) || ts.isVariableDeclaration(node) || ts.isBindingElement(node)) && ts.isIdentifier(node.name)) {
+        names.add(node.name.text)
+      }
+    })
+    /** Whether an address is the same for everyone who calls the function, such as the one for a new token. */
+    const isFixed = (address: ts.Expression): boolean => {
+      let isLocal = false
+      visit(address, (node) => {
+        isLocal ||= ts.isIdentifier(node) && names.has(node.text)
+      })
+      return !isLocal || textsOf(address, lookUp).every((parts) => !parts.includes(null))
+    }
     const found: Array<Sent | null> = []
     visit(all, (node) => {
-      if (!ts.isCallExpression(node)) {
+      if (!ts.isCallExpression(node) || !isRequest(node) || !node.arguments[0] || isFixed(node.arguments[0])) {
         return
       }
-      const name = calledName(node.expression) ?? ''
-      const inner = FETCHES.test(name) ? calledIn(node) : null
-      if (!inner && !axiosMethod(node) && !/^(fetch|axios|request|useSWR.*)$/.test(name)) {
-        return
+      const inner = calledIn(node)
+      // A call of itself, as for another try, and one of a function such as `getRequestHeaders(url)` add no method.
+      if (!inner || (inner.id !== helper.id && sentFrom(inner) !== undefined)) {
+        found.push(sentBy(node, senderOf(node, inner), lookUp))
       }
-      // A call of itself, as for another try, and one of a function such as `getRequestHeaders()` add no method.
-      if (inner && (inner.id === helper.id || sentFrom(inner) === undefined)) {
-        return
-      }
-      const address = node.arguments[0]
-      // One with an address of its own, such as the one for a new token, is another request.
-      if (address && !objectOf(address, lookUp) && textsOf(address, lookUp).every((parts) => !parts.includes(null))) {
-        return
-      }
-      found.push(sentIn(node, inner))
     })
     const [first] = found
-    const isClear = first && found.every((sent) => sent?.method === first.method)
-    const clear = isClear ? { ...first, isFixed: found.every((own) => own?.isFixed) } : null
-    const sent = found.length === 0 ? undefined : clear
+    // All of its requests must take their method from the same place.
+    const isClear =
+      first?.methods.length === 1 &&
+      (!first.given || first.given.owner === all) &&
+      found.every(
+        (sent) =>
+          sent?.methods.join() === first.methods[0] && sent?.given?.at === first.given?.at && sent?.given?.isOptions === first.given?.isOptions
+      )
+    const sent = found.length === 0 ? undefined : isClear ? first : null
     sentByHelper.set(helper.id, sent)
     return sent
   }
-  /** The method of a request inside such a function. */
-  const sentIn = (call: ts.CallExpression, helper: CodeNode | null): Sent | null => {
-    const inner = helper && (sentFrom(helper) ?? null)
-    if (axiosMethod(call) || /^useSWR/.test(calledName(call.expression) ?? '') || inner?.isFixed) {
-      const [method] = methodsOf(call, lookUp, inner ?? undefined)
-      return method ? { method, isFixed: true, isNamed: true } : null
-    }
-    if (helper && !inner) {
-      return null
-    }
-    const [first, ...others] = call.arguments
-    const given = first && objectOf(first, lookUp) ? first : others.find((own) => objectOf(own, lookUp)) ?? others[0]
-    const without: Sent = inner ?? { method: 'GET', isFixed: true, isNamed: false }
-    const spread = [first, given].find((own) => own && ts.isSpreadElement(own))
-    if (spread && ts.isSpreadElement(spread)) {
-      // The options can be in there, as in `(...args) => fetch(...args)`.
-      return givenBy(spread.expression, lookUp) ? { ...without, isFixed: false } : null
-    }
-    if (!given) {
-      return without
-    }
-    const passedOn = givenBy(given, lookUp)
-    const options = objectOf(passedOn?.otherwise ?? given, lookUp)
-    const sent = options && !isChanged(given) ? sentWith(options, lookUp) : null
-    if (passedOn && (sent || !passedOn.otherwise)) {
-      return { ...(sent?.isNamed ? sent : without), isFixed: false }
-    }
-    return sent && !sent.isNamed ? { ...without, isFixed: without.isFixed && sent.isFixed } : sent
-  }
+  const senderOf = (call: ts.CallExpression, helper: CodeNode | null): Sent =>
+    helper ? (sentFrom(helper) ?? UNKNOWN) : knownSender(call, lookUp)
 
   for (const [file, text] of sources) {
     if (endpoints.length === 0|| !FETCHES.test(text) || !/["'`]\//.test(text)) {
@@ -427,7 +238,7 @@ export function readRemoteUses({ structural, basePath, files, sources, nodes, co
     }
     const source = sourceOf(file)
     visit(source, (node) => {
-      if (!ts.isCallExpression(node) || !(FETCHES.test(calledName(node.expression) ?? '') || axiosMethod(node))) {
+      if (!ts.isCallExpression(node) || !isRequest(node)) {
         return
       }
       const address = node.arguments[0]
@@ -438,8 +249,9 @@ export function readRemoteUses({ structural, basePath, files, sources, nodes, co
       if (found.every((endpoint) => endpoint === null)) {
         return
       }
-      const helper = calledIn(node)
-      const methods = methodsOf(node, lookUp, helper ? (sentFrom(helper) ?? null) : undefined)
+      const sent = sentBy(node, senderOf(node, calledIn(node)), lookUp)
+      // A method that this function only gets itself is not clear here.
+      const methods = sent && !sent.given ? sent.methods : []
       for (const endpoint of found) {
         if (endpoint && PAGES_API.test(endpoint.file)) {
           // One function takes every method there, so it is the right one also when the method is not clear.
