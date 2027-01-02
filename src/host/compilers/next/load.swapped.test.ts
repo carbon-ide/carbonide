@@ -132,7 +132,7 @@ describe('loadProject with files that change between listing and reading', () =>
         const loaded = await load(root)
         expect(JSON.stringify(loaded.graph)).not.toContain('leaked')
         expect(loaded.unreadable).toEqual([path])
-        expect(loaded.hashes?.().files[path]).toBeUndefined()
+        expect(loaded.files?.get(path)).toBe('unreadable')
         expect(loaded.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
       })
 
@@ -169,7 +169,7 @@ describe('loadProject with files that change between listing and reading', () =>
       const loaded = await load(root)
       expect(JSON.stringify(loaded.graph)).not.toContain('original words')
       expect(loaded.graph.nodes.some((node) => node.file === path)).toBe(true)
-      expect(loaded.hashes?.().files[path]).toBeUndefined()
+      expect(loaded.files?.get(path)).toBe('too large')
       expect(loaded.unreadable).toEqual([])
     })
   }
@@ -177,7 +177,7 @@ describe('loadProject with files that change between listing and reading', () =>
   for (const { kind, path, text } of [STYLE, MDX]) {
     it(`reads only the checked size of a ${kind} that grows during the read`, async () => {
       const root = makeProject({ [path]: text('original') })
-      const original = (await load(root)).hashes?.().files[path]
+      const original = (await load(root)).files?.get(path)
       expect(original).toEqual(expect.any(String))
       hooks.afterListing = () => {
         // The file in app/docs is the first one that is read after the listing.
@@ -189,7 +189,7 @@ describe('loadProject with files that change between listing and reading', () =>
       const loaded = await load(root)
       expect(hooks.beforeRead).toBeUndefined()
       expect(loaded.unreadable).toEqual([])
-      expect(loaded.hashes?.().files[path]).toBe(original)
+      expect(loaded.files?.get(path)).toBe(original)
     })
   }
 

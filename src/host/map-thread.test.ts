@@ -322,11 +322,9 @@ describe('the thread of the app', () => {
   it('saves the map, uses it again, and keeps what it knows between loads', async () => {
     const root = makeDepot()
     const path = join(built, 'out/real.mjs')
-    const { host, graphs, lines, maps, ask, open, change } = start({ path })
+    const { graphs, lines, maps, ask, open, change } = start({ path })
     await open(root)
-    const loaded = await loadProject(root)
     expect(graphs[0]!.graph).toStrictEqual(await fullRead(root))
-    expect(await host.getSourceHashes()).toEqual(loaded.ok && loaded.hashes?.())
     const parts = await ask({ id: 'parts', type: 'graph.parts', page: 'route:/' })
     expect(parts).toMatchObject({ answer: { root, generation: 1, parts: { page: 'route:/', isRead: true } } })
     await vi.waitFor(() => expect(readdirSync(maps.folder).filter((name) => name.endsWith('.db'))).toHaveLength(1), 15_000)
@@ -334,10 +332,8 @@ describe('the thread of the app', () => {
     change(root, PAGE, '\nexport function added() {}\n')
     await vi.waitFor(() => expect(graphs).toHaveLength(2), 15_000)
     expect(lines.at(-1)).toContain(', 1 file parsed again, ')
-    expect(await host.getSourceHashes()).not.toBeNull()
 
     await ask({ id: 'close', type: 'project.close' })
-    expect(await host.getSourceHashes()).toBeNull()
     await open(root)
     expect(lines.some((line) => line.includes('saved map'))).toBe(true)
   })

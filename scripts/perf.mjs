@@ -2,157 +2,45 @@
 // Opens a project in the background process of the app, without a window, and prints how long each step takes, also after
 // a change of one file, and how long that process could not answer. It only reads the files of the project. What it saves
 // and changes is a copy in a temporary folder.
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { serialize } from 'node:v8'
-import { build } from 'vite'
 import { makeLargeProject } from './large-project.mjs'
+import { buildHost, builtModule, loadHost, middle, wait } from './perf-host.mjs'
+import { measureHuge } from './perf-huge.mjs'
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const MADE_UP = '--made-up'
+/** Ten thousand files, with goals for the times. */
+const HUGE = '--huge'
 /** Measures what the thread changes: each open is done with and without it, one after the other. */
 const COMPARE = '--compare'
-/** How long nothing may happen before the work after a map counts as done. A save starts after a second. */
-const QUIET_MS = 1500
 const args = process.argv.slice(2)
+const isHuge = args.length === 1 && args[0] === HUGE
 const [path, changedFile, ...rest] = args.filter((arg) => arg !== COMPARE)
-if (!path || rest.length > 0 || (path !== MADE_UP && !existsSync(path))) {
+if (!isHuge && (!path || rest.length > 0 || (path !== MADE_UP && !existsSync(path)))) {
   console.error(`Usage: npm run perf -- <folder of a Next.js project, or ${MADE_UP}> [file to change] [${COMPARE}]`)
+  console.error(`       npm run perf -- ${HUGE}`)
   process.exit(1)
 }
 
-const outDir = join(root, 'out', 'perf')
-const entries = {
-  runtime: 'src/host/runtime.ts',
-  client: 'src/host/map-client.ts',
-  store: 'src/host/map-store.ts',
-  discover: 'src/host/graph/discover.ts',
-  'map-thread': 'src/host/map-thread.ts'
-}
-await build({
-  configFile: false,
-  root,
-  logLevel: 'warn',
-  build: {
-    ssr: true,
-    outDir,
-    minify: false,
-    rollupOptions: {
-      input: Object.fromEntries(Object.entries(entries).map(([name, file]) => [name, join(root, file)])),
-      output: { format: 'es', entryFileNames: '[name].mjs', chunkFileNames: '[name].mjs' }
-    }
-  }
-})
-const [{ createHostRuntime }, { createMapThread }, { createMapStore }, { inventory }] = await Promise.all(
-  ['runtime', 'client', 'store', 'discover'].map((name) => import(pathToFileURL(join(outDir, `${name}.mjs`)).href))
-)
-
 const temp = mkdtempSync(join(tmpdir(), 'carbonide-perf-'))
 // This also runs after process.exit, which a finally does not.
-process.on('exit', () => rmSync(temp, { recursive: true, force: true }))
-
-const megabytes = () => Math.round(process.memoryUsage.rss() / 1024 / 1024)
-const wait = (ms) => new Promise((done) => setTimeout(done, ms))
-
-/** The background process, with its thread like in the app, or without it. */
-function start({ hasThread = true, write = console.log } = {}) {
-  const folder = mkdtempSync(join(temp, 'maps-'))
-  let maps = 0
-  /** The time of the newest line, map, or saved map. */
-  let lastAt = performance.now()
-  const note = () => {
-    lastAt = performance.now()
-  }
-  const fail = (reason) => {
-    console.error(reason)
-    process.exit(1)
-  }
-  const onUnsaved = (_root, reason) => fail(`The map could not be saved: ${reason}`)
-  const saved = { folder, version: 'perf' }
-  const host = createHostRuntime({
-    ...(hasThread
-      ? { mapWork: createMapThread({ path: join(outDir, 'map-thread.mjs'), maps: saved, onUnsaved, onFailure: fail }) }
-      : { maps: createMapStore({ ...saved, onError: onUnsaved }) }),
-    // The script says itself what changed.
-    watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
-    log: (line) => {
-      write(line)
-      note()
-    }
-  })
-  host.attachPort({
-    on: () => undefined,
-    start: () => undefined,
-    postMessage: (message) => {
-      // In the app, this process writes each message for the window, and another one reads it.
-      serialize(message)
-      if (message.event?.type === 'graph.updated') {
-        maps += 1
-        note()
-      } else if (message.event?.type === 'graph.failed') {
-        fail(message.event.payload.error)
-      }
-    }
-  })
-  /** Each save gives a new file. */
-  const savedMaps = () =>
-    readdirSync(folder).map((name) => `${name} ${statSync(join(folder, name), { throwIfNoEntry: false })?.ino}`).join()
-
-  /** Starts something that gives a new map, and measures until the map and the work after it are done. */
-  async function measure(begin, quietMs = QUIET_MS) {
-    const startedAt = performance.now()
-    let last = startedAt
-    let longest = 0
-    let peak = 0
-    const beat = () => {
-      longest = Math.max(longest, performance.now() - last)
-      last = performance.now()
-    }
-    const timer = setInterval(beat, 5)
-    // Less often, because each look also holds up the thread.
-    const memoryTimer = setInterval(() => {
-      peak = Math.max(peak, megabytes())
-    }, 100)
-    const before = maps
-    await begin()
-    while (maps === before) {
-      await wait(1)
-    }
-    const took = performance.now() - startedAt
-    let seen = savedMaps()
-    while (performance.now() - lastAt < quietMs) {
-      await wait(20)
-      if (savedMaps() !== seen) {
-        seen = savedMaps()
-        note()
-      }
-    }
-    beat()
-    clearInterval(timer)
-    clearInterval(memoryTimer)
-    write(`Map after ${took.toFixed(0)} ms. Longest time without an answer: ${longest.toFixed(0)} ms`)
-    write(`Memory: ${megabytes()} MB afterwards, ${Math.max(peak, megabytes())} MB at most`)
-    return { took, longest }
-  }
-
-  return {
-    measure,
-    open: (from) => host.handleRequest({ id: 'open', type: 'project.open', path: from }),
-    close: () => host.handleRequest({ id: 'close', type: 'project.close' }),
-    change: (folderPath, file, text) => {
-      appendFileSync(join(folderPath, file), text)
-      host.notifyChanged(folderPath, [file])
-    },
-    stop: () => host.stop()
-  }
+// It tries again for a moment, because a process that was just stopped can still have written a file.
+process.on('exit', () => rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+// Ctrl+C alone would end Node without that.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => process.exit(1))
 }
 
-const project = path === MADE_UP ? await makeLargeProject(join(temp, 'made-up')) : resolve(path)
+if (isHuge) {
+  await measureHuge(temp)
+  process.exit()
+}
 
-/** The middle value, so one slow moment of the computer does not count. */
-const middle = (values) => [...values].sort((left, right) => left - right)[Math.floor(values.length / 2)].toFixed(0)
+await buildHost()
+const start = await loadHost(temp)
+const { inventory } = await builtModule('discover')
+const project = path === MADE_UP ? await makeLargeProject(join(temp, 'made-up')) : resolve(path)
 
 async function compare() {
   const results = new Map()
@@ -177,7 +65,7 @@ async function compare() {
   }
   for (const [name, { took, longest }] of [...results].sort(([left], [right]) => (left < right ? -1 : 1))) {
     console.log(
-      `${name}: ${middle(took)} ms, longest time without an answer ${Math.max(...longest).toFixed(0)} ms (${took.map((ms) => ms.toFixed(0)).join(', ')})`
+      `${name}: ${middle(took).toFixed(0)} ms, longest time without an answer ${Math.max(...longest).toFixed(0)} ms (${took.map((ms) => ms.toFixed(0)).join(', ')})`
     )
   }
 }

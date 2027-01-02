@@ -1,7 +1,6 @@
 import { getHeapStatistics } from 'node:v8'
 import { Worker } from 'node:worker_threads'
 import type { PageParts } from '../shared/graph'
-import type { SourceHashes } from './graph/sourceHash'
 import { receiveGraph, type FromMapThread, type MapAnswer, type MapThreadData, type ToMapThread } from './map-messages'
 import type { MapLoadOptions, MapLoadResult, MapRest, MapWork } from './map-work'
 import { StoppedError } from './turns'
@@ -28,7 +27,7 @@ const STOP_MS = 1000
 /** How long the thread may take to stop a save when the app closes. */
 const CLOSE_MS = 500
 
-type Ask = { about: 'read' | 'hashes' } | { about: 'parts'; page: string }
+type Ask = { about: 'read' } |{ about: 'parts'; page: string }
 type RunningLoad = { options: MapLoadOptions; settle: (result: MapLoadResult) => void }
 
 /**
@@ -121,8 +120,7 @@ export function createMapThread(options: MapThreadOptions): MapWork {
         show: () => send({ type: 'show', load }),
         drop: () => send({ type: 'drop', load }),
         readParts: () => (reading ??= ask({ about: 'read' }).then((isStale) => isStale === true)),
-        parts: (page) => ask({ about: 'parts', page }) as Promise<PageParts | null>,
-        hashes: () => ask({ about: 'hashes' }) as Promise<SourceHashes | null>
+        parts: (page) => ask({ about: 'parts', page }) as Promise<PageParts | null>
       }
     }
 

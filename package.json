@@ -23,6 +23,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json --composite false && tsc --noEmit -p tsconfig.web.json --composite false",
     "test": "vitest run",
     "perf": "node scripts/perf.mjs",
+    "perf:project": "node scripts/huge-project.mjs",
     "brief-cost": "node scripts/brief-cost/index.mjs"
   },
   "dependencies": {
