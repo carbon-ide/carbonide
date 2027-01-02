@@ -33,6 +33,8 @@ it.each([
   "grep -rn '/api/no-such-route' app | cut -d/ -f2 | tr / -",
   "rg 'foo$' app",
   "rg --glob='*.ts' foo app",
+  'for f in a.ts b.ts; do echo "$f: ${f}[1]"; done',
+  'test -f a.ts && cat a.ts',
   'wc -l app/*.tsx && sort app/*.txt',
   "printf '%s\\n' a.ts",
   'for f in *.ts\ndo\ncat "$f"\ndone',
@@ -95,6 +97,13 @@ it.each([
   'f=-v; printf $f PATH',
   "test -v 'a[`rm -rf ~/work`]'",
   "printf '%d' 'a[$(rm -rf ~/work)]'",
+  // What only zsh calculates, changes or writes to.
+  "X='psvar[$(rm -rf ~/work)]'; echo $PWD[X]",
+  `X='psvar[$(rm -rf ~/work)]'; echo "$PWD[X]"`,
+  'f=a; echo $f:F:2:h',
+  "X='psvar[$(rm -rf ~/work)]'; test -t X",
+  "X='psvar[$(rm -rf ~/work)]'; test X -eq 1",
+  'cd /tmp && echo x >! b.ts',
   `X='; rm -rf ~/work'; bash -c "echo $X"`,
   `p='1e rm a.ts'; sed -n $p a.ts`,
   // Patterns and options.

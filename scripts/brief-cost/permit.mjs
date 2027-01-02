@@ -69,7 +69,8 @@ function readCommand(text) {
       inner.push(commands)
       return '$_'
     }
-    const found = take(/\$(?:(\w+)|\{(\w+)\})/y)
+    // zsh calculates `$name[…]` and changes `$name:F…`, and that can run a command.
+    const found = take(/\$(?:(\w+)(?![\w[]|:[A-Za-z&])|\{(\w+)\})/y)
     return found && mayUse(found[1] ?? found[2]) ? `$${found[1] ?? found[2]}` : null
   }
 
@@ -237,7 +238,8 @@ function allowsCommands(commands, { folders: before, project, closed }) {
     const texts = args.map(({ text }) => text)
     if (
       !inner.every((list) => allowsCommands(list, { folders, project, closed })) ||
-      !writes.every((word) => word.text === '/dev/null' || isDraft(word))
+      // In zsh, `>! file` writes to `file`.
+      !writes.every((word) => word.text === '/dev/null' || (!word.text.startsWith('!') && isDraft(word)))
     ) {
       return false
     }
@@ -277,7 +279,8 @@ function allowsCommands(commands, { folders: before, project, closed }) {
       return false
     }
     if (name === 'test') {
-      return !texts.some((text) => text === '-v' || /[$`]/.test(text))
+      // zsh also calculates the numbers of `-t` and of comparisons such as `-eq`.
+      return !texts.some((text) => /^-(?:[vt]|eq|ne|[lg][te])$/.test(text) || /[$`]/.test(text))
     }
     if (name === 'file') {
       // It can save a compiled list of file types.
