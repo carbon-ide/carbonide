@@ -1,6 +1,6 @@
 import { posix } from 'node:path'
 import * as ts from 'typescript'
-import type { GraphNode, NodeUse } from '../../../shared/graph'
+import type { GraphNode, ModelUse, NodeUse } from '../../../shared/graph'
 import type { Structural } from './routes'
 import { calledName, lineOf, nameOf, visit, type CodeNode, type SourceCode } from './sourceCode'
 
@@ -17,6 +17,8 @@ type Input = {
   nodes: readonly GraphNode[]
   code: SourceCode
   resolveFile: (from: string, spec: string) => string | null
+  /** What the functions of the project do with models. */
+  modelUses: readonly ModelUse[]
 }
 
 export type RemoteUse = { from: string; use: NodeUse }
@@ -190,7 +192,7 @@ function entryOf(resource: ts.SourceFile, name: string): string | null {
   return ts.isPropertyAssignment(entry) && ts.isStringLiteralLike(entry.initializer) ? entry.initializer.text : null
 }
 
-export function readRemoteUses({ structural, files, sources, nodes, code, resolveFile }: Input): RemoteUse[] {
+export function readRemoteUses({ structural, files, sources, nodes, code, resolveFile, modelUses }: Input): RemoteUse[] {
   const known = new Set(files)
   const { sourceOf, around, topLevel } = code
 
@@ -343,7 +345,10 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       const own = new Set<ts.Node>()
       /** Whether the case sends a command or uses a model itself, next to what it calls. */
       let worksHere = false
-      const addCalls = (node: ts.Node): void =>
+      const addCalls = (node: ts.Node): void => {
+        // A helper that gets its table from the case uses the model for the handler.
+        const end = node.getSourceFile().getLineAndCharacterOfPosition(node.end).line + 1
+        worksHere ||= modelUses.some(({ from, line }) => from === handler.id && line >= lineOf(node) && line <= end)
         visit(node, (child) => {
           if (ts.isCallExpression(child)) {
             own.add(child)
@@ -352,6 +357,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
             ? /Command$/.test(calledName(child.expression) ?? '')
             : ts.isPropertyAccessExpression(child) && ts.isPropertyAccessExpression(child.expression) && child.expression.name.text === 'models'
         })
+      }
       visit(all, (node) => {
         if (ts.isCaseClause(node) && nameOf(node.expression) === action) {
           // A case without statements goes on with the next one.

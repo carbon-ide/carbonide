@@ -309,8 +309,16 @@ export function assembleProject(
   const sourceTexts = new Map(sources)
   const sourceCode = createSourceCode(sourceTexts, graph.nodes)
   const resolveFile = (from: string, spec: string): string | null => resolveImport(from, spec, aliases, known)
-  const remote = readRemoteUses({ structural, files, sources: sourceTexts, nodes: graph.nodes, code: sourceCode, resolveFile })
   const data = readData({ sources: sourceTexts, nodes: graph.nodes, code: sourceCode, resolveFile })
+  const remote = readRemoteUses({
+    structural,
+    files,
+    sources: sourceTexts,
+    nodes: graph.nodes,
+    code: sourceCode,
+    resolveFile,
+    modelUses: data.uses
+  })
   if (data.models.length > 0) {
     graph.data = detachFromSource(data)
   }

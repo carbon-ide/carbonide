@@ -233,6 +233,42 @@ describe('cloud functions and queues of AWS Amplify', () => {
     ])
   })
 
+  it('leads to the handler too when a case gives its table to a helper', () => {
+    const withCases = (...cases: string[]): string[] =>
+      waysOf(
+        graphOf({
+          ...AMPLIFY,
+          'amplify/data/resource.ts': ['const schema = a.schema({ Bike: a.model({ name: a.string() }), Ride: a.model({ name: a.string() }) })'],
+          'amplify/backend.ts': [
+            ...AMPLIFY['amplify/backend.ts'],
+            'const tables = backend.store.resources.tables',
+            "backend.data.addEnvironment('BIKE_TABLE', tables.Bike.tableName)",
+            "backend.data.addEnvironment('RIDE_TABLE', tables.Ride.tableName)"
+          ],
+          'amplify/functions/data/handler.ts': [
+            'export const handler = async (event) => {',
+            '  switch (event.action) {',
+            ...cases,
+            '  }',
+            '}',
+            'async function getItem(table, id) { return db.send(new GetCommand({ TableName: table, Key: { id } })) }',
+            'async function list(event) {}'
+          ],
+          'lib/data.ts': [...AMPLIFY['lib/data.ts'].slice(0, 3), "export async function loadBike() { return invoke({ action: 'bike' }) }"]
+        })
+      )
+    const bike = "    case 'bike': return getItem(process.env.BIKE_TABLE, event.id)"
+    const ride = "    case 'ride': return getItem(process.env.RIDE_TABLE, event.id)"
+    const both = [
+      'loadBike requests bike -> amplify/functions/data/handler.ts getItem',
+      'loadBike requests bike -> amplify/functions/data/handler.ts handler'
+    ]
+    expect(withCases(bike, ride)).toEqual(both)
+    expect(withCases(bike, "    case 'list': return list(event)")).toEqual(both)
+    // The table of another case says nothing about this one.
+    expect(withCases("    case 'bike': return list(event)", ride)).toEqual(['loadBike requests bike -> amplify/functions/data/handler.ts list'])
+  })
+
   it('finds what an action calls through the name of a whole file', () => {
     const files = {
       ...AMPLIFY,
