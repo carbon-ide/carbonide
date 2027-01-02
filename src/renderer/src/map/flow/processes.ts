@@ -80,6 +80,9 @@ const DATA_FUNCTIONS = new Set(['getServerSideProps', 'getStaticProps', 'getStat
 
 const isRemote = ({ kind }: Pick<Link, 'kind'>): boolean => kind === 'requests' || kind === 'starts'
 
+/** Whether the text of a request is one for everything that a function does: its name, or the address of an endpoint. */
+const isForAll = (text: string, to: GraphNode | undefined): boolean => text === to?.label || /^([A-Z]+ )?\//.test(text)
+
 /** A server action is called like any other function, but it runs on the server. */
 function kindOf(nodes: ReadonlyMap<string, GraphNode>, from: GraphNode, { kind, to }: NodeUse): NodeUse['kind'] {
   const isAction = (kind === 'calls' || kind === 'passes') && to !== null && nodes.get(to)?.code?.serverAction
@@ -120,8 +123,7 @@ export function codeIndex(graph: Graph): CodeIndex {
       const kind = kindOf(nodes, node, use)
       if (kind === 'requests' || kind === 'starts') {
         remote.add(to)
-        // Without an action, the text is the name of the handler.
-        if (use.text !== nodes.get(to)?.label) {
+        if (!isForAll(use.text, nodes.get(to))) {
           withActions.add(to)
         }
         // Only code that runs in the same place shows whether something is a tool.
@@ -463,8 +465,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
           }
         }
       }
-      // Without an action, the text is the name of the handler, which then can do anything.
-      if (actions.size > 0 && !actions.has(nodes.get(id)!.label)) {
+      // Without an action, the handler can do anything.
+      if (actions.size > 0 && ![...actions].some((text) => isForAll(text, nodes.get(id)))) {
         asked.set(id, actions)
       }
     }
@@ -611,8 +613,11 @@ export function readableName({ nodes, graph, topLevel }: CodeIndex, id: string):
   const node = nodes.get(id)!
   const isMethod = /^[A-Z]+$/.test(node.label)
   // An endpoint in the `pages` folder is one function with any name. Its file can export others, such as a helper.
-  const exported = PAGES_FOLDER.test(node.file ?? '') ? (topLevel.get(node.file!) ?? []).filter(({ code }) => code?.exported) : []
-  const isWhole = exported.includes(node) && (exported.length === 1 || node.label === 'handler' || node.label === 'default')
+  const own = topLevel.get(node.file ?? '') ?? []
+  const exported = PAGES_FOLDER.test(node.file ?? '') ? own.filter(({ code }) => code?.exported) : []
+  // A call such as `withAuth(handler)` can export it.
+  const isHandler = own.includes(node) && (node.label === 'handler' || node.label === 'default')
+  const isWhole = isHandler || (exported.length === 1 && exported.includes(node))
   const endpoint = (isMethod || isWhole) && graph.nodes.find(({ kind, file }) => kind === 'endpoint' && file === node.file)
   if (endpoint) {
     return isWhole ? endpoint.label : `${node.label} ${endpoint.label}`

@@ -96,6 +96,41 @@ describe('requests to endpoints', () => {
     ])
   })
 
+  it('finds the function of an endpoint that is wrapped, renamed or in another file', () => {
+    const auth = "import { withAuth, withLog } from '@/lib/auth'"
+    const files = {
+      'pages/api/save.ts': [auth, 'async function handler(req, res) {}', 'export default withLog(withAuth(handler))'],
+      'pages/api/load.ts': [auth, 'export default withAuth(async function load(req, res) {})'],
+      'app/api/bikes/route.ts': [
+        auth,
+        "import { change } from '../../../lib/change'",
+        'const list = async () => {}',
+        'async function add() {}',
+        'const remove = withAuth(change)',
+        'export const GET = withAuth(list)',
+        'export { add as POST }',
+        "export { change as PUT } from '../../../lib/change'",
+        'export const DELETE = withLog(remove)'
+      ],
+      'lib/change.ts': ['export async function change() {}'],
+      'lib/call.ts': [
+        'export async function call() {',
+        "  await fetch('/api/save')",
+        "  await fetch('/api/load')",
+        ...['GET', 'POST', 'PUT', 'DELETE'].map((method) => `  await fetch('/api/bikes', { method: '${method}' })`),
+        '}'
+      ]
+    }
+    expect(waysOf(graphOf(files))).toEqual([
+      'call requests DELETE /api/bikes -> lib/change.ts change',
+      'call requests GET /api/bikes -> app/api/bikes/route.ts list',
+      'call requests GET /api/load -> pages/api/load.ts load',
+      'call requests GET /api/save -> pages/api/save.ts handler',
+      'call requests POST /api/bikes -> app/api/bikes/route.ts add',
+      'call requests PUT /api/bikes -> lib/change.ts change'
+    ])
+  })
+
   it('takes no request with unclear options for a GET', () => {
     expect(
       calling(

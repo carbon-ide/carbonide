@@ -583,6 +583,33 @@ describe('what makes a page work', () => {
     expect(cardsOf(process)).toContain('/api/bikes | Server · index.ts | 2 functions')
   })
 
+  it('shows everything that the handler of a wrapped endpoint does, also when it looks at a type', () => {
+    const files = {
+      'amplify/data/resource.ts': ['const schema = a.schema({ Bike: a.model({ name: a.string() }) })'],
+      'app/api/bikes/route.ts': [
+        "import { withAuth } from '@/lib/auth'",
+        'async function handler(request) {',
+        '  const body = await request.json()',
+        '  switch (body.type) {',
+        "    case 'bike': return client.models.Bike.create(body)",
+        '  }',
+        '}',
+        'export const POST = withAuth(handler)'
+      ],
+      'app/shop/page.tsx': [
+        "'use client'",
+        'export default function ShopPage() {',
+        "  const save = () => fetch('/api/bikes', { method: 'POST' })",
+        '  return <button onClick={save}>Save</button>',
+        '}'
+      ]
+    }
+    const sources = Object.entries(files).map(([path, lines]): [string, string] => [path, lines.join('\n')])
+    const graph = assemble(Object.keys(files), sources, '{}')
+    const save = boardOf(graph, idOf(boardOf(graph, SHOP), 'Save'))
+    expect(linesOf(save)).toContain('/api/bikes > Bike (changes)')
+  })
+
   it('shows every call of the open function, also to one that another function calls too', () => {
     const file = 'lib/store.ts'
     const graph = graphWith([

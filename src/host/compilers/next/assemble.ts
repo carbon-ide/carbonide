@@ -2,7 +2,7 @@ import type { Graph, GraphEdge, GraphNode, NodeKind, NodeUse } from '../../../sh
 import { isAsset, isCode, isStyle } from '../../graph/discover'
 import { detachFromSource } from '../../graph/detach'
 import { fileHeaderDoc } from '../../graph/docs'
-import { createLinker } from '../../graph/links'
+import { createLinker, type NameEntry } from '../../graph/links'
 import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
 import type { ParsedUse } from '../../graph/uses'
@@ -328,16 +328,12 @@ function* assembleFrom(
   yield
   const linker = createLinker(parsed, (from, spec) => fileBySpec.get(from)?.get(spec) ?? null)
   const { link } = linker
+  const idOf = (entry: NameEntry): string | null =>
+    'fn' in entry ? (idsByFile.get(entry.path)?.[entry.fn] ?? null) : `class:${entry.path}:${entry.class}:0`
   const useOf = (file: string, { kind, text, line, target }: ParsedUse): NodeUse => {
     const found = link(file, target)
-    let to: string | null = null
-    if (found && 'fn' in found) {
-      to = idsByFile.get(found.path)?.[found.fn] ?? null
-    } else if (found && kind === 'shows') {
-      // A class can be shown as a component, but it cannot be called.
-      to = `class:${found.path}:${found.class}:0`
-    }
-    return { kind, text, line, to }
+    // A class can be shown as a component, but it cannot be called.
+    return { kind, text, line, to: found && ('fn' in found || kind === 'shows') ? idOf(found) : null }
   }
 
   const useEdges: GraphEdge[] = []
@@ -397,6 +393,8 @@ function* assembleFrom(
     sources: sourceTexts,
     nodes: graph.nodes,
     code: sourceCode,
+    linker,
+    idOf,
     resolveFile,
     modelUses: data.uses
   })

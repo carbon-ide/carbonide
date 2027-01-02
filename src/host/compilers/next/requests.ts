@@ -1,6 +1,7 @@
 import { posix } from 'node:path'
 import * as ts from 'typescript'
 import type { GraphNode, ModelUse, NodeUse } from '../../../shared/graph'
+import type { Linker, NameEntry } from '../../graph/links'
 import { actionsAt, isOtherSubject } from './models'
 import type { Structural } from './routes'
 import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, plain, visit, type CodeNode, type SourceCode } from './sourceCode'
@@ -19,6 +20,9 @@ type Input = {
   sources: ReadonlyMap<string, string>
   nodes: readonly GraphNode[]
   code: SourceCode
+  linker: Linker
+  /** The id of a function or class in the graph. */
+  idOf: (entry: NameEntry) => string | null
   resolveFile: (from: string, spec: string) => string | null
   /** What the functions of the project do with models. */
   modelUses: readonly ModelUse[]
@@ -184,9 +188,10 @@ function entryOf(resource: ts.SourceFile, name: string): string | null {
   return ts.isPropertyAssignment(entry) && ts.isStringLiteralLike(entry.initializer) ? entry.initializer.text : null
 }
 
-export function readRemoteUses({ structural, basePath, files, sources, nodes, code, resolveFile, modelUses }: Input): RemoteUses {
+export function readRemoteUses({ structural, basePath, files, sources, nodes, code, linker, idOf, resolveFile, modelUses }: Input): RemoteUses {
   const known = new Set(files)
   const { sourceOf, around, topLevel, lookUp } = code
+  const byId = new Map(nodes.map((node) => [node.id, node]))
 
   const uses = new Map<string, RemoteUse>()
   const unclear = new Map<string, Set<string>>()
@@ -200,17 +205,40 @@ export function readRemoteUses({ structural, basePath, files, sources, nodes, co
   const endpoints = structural.flatMap(({ kind, label, file }): Endpoint[] =>
     kind === 'endpoint' ? [{ file, segments: label.split('/').filter(Boolean) }] : []
   )
-  /** The function that a file exports as its default. */
-  const defaultOf = (file: string): CodeNode | null => {
-    for (const statement of sourceOf(file).statements) {
-      if (ts.isFunctionDeclaration(statement) && ts.getCombinedModifierFlags(statement) & ts.ModifierFlags.Default) {
-        return topLevel(file, statement.name?.text ?? 'default')
-      }
-      if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
-        return topLevel(file, nameOf(statement.expression) ?? 'default')
+  /** The function behind a name that a file exports, also when a call such as `withAuth(save)` wraps it. */
+  const exportedBy = (file: string, name: string): CodeNode | null => functionOf(linker.exportOf(file, name))
+  const functionOf = (found: ReturnType<Linker['exportOf']>, depth = 0): CodeNode | null => {
+    if (!found || !('entry' in found)) {
+      return null
+    }
+    const { path, local, entry } = found
+    if (entry) {
+      return 'fn' in entry ? ((byId.get(idOf(entry) ?? '') as CodeNode | undefined) ?? null) : null
+    }
+    for (const statement of sourceOf(path).statements) {
+      const value =
+        ts.isExportAssignment(statement) && local === 'default'
+          ? statement.expression
+          : ts.isVariableStatement(statement)
+            ? statement.declarationList.declarations.find((own) => nameOf(own.name) === local)?.initializer
+            : undefined
+      if (value) {
+        return wrappedIn(value, depth)
       }
     }
     return null
+  }
+  const wrappedIn = (value: ts.Expression, depth: number): CodeNode | null => {
+    let own: ts.Expression | undefined = plain(value)
+    while (own && ts.isCallExpression(own)) {
+      own = own.arguments[0] && plain(own.arguments[0])
+    }
+    if (!own || !ts.isIdentifier(own) || depth > 3) {
+      return null
+    }
+    const { fileName } = own.getSourceFile()
+    const imported = linker.declarationOf(fileName, own.text)
+    return topLevel(fileName, own.text) ?? functionOf(imported ?? { path: fileName, local: own.text, entry: null }, depth + 1)
   }
   for (const [file, text] of sources) {
     if (endpoints.length === 0|| !FETCHES.test(text) || !/["'`]\//.test(text)) {
@@ -231,11 +259,11 @@ export function readRemoteUses({ structural, basePath, files, sources, nodes, co
         if (endpoint && PAGES_API.test(endpoint.file)) {
           // One function takes every method there, so it is the right one also when the method is not clear.
           const method = methods.length === 1 ? `${methods[0]} ` : ''
-          add(around(node), 'requests', `${method}/${endpoint.segments.join('/')}`, node, defaultOf(endpoint.file))
+          add(around(node), 'requests', `${method}/${endpoint.segments.join('/')}`, node, exportedBy(endpoint.file, 'default'))
           continue
         }
         for (const own of endpoint ? methods.filter((name) => METHODS.includes(name)) : []) {
-          add(around(node), 'requests', `${own} /${endpoint!.segments.join('/')}`, node, topLevel(endpoint!.file, own))
+          add(around(node), 'requests', `${own} /${endpoint!.segments.join('/')}`, node, exportedBy(endpoint!.file, own))
         }
       }
     })
