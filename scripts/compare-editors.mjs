@@ -142,15 +142,26 @@ async function takePicture(name) {
   await wait(1000)
 }
 
-/** The first start of an editor can ask for an account or download something. A person does that once. */
+/**
+ * Every editor opens the other project once, so no first open also has to make the profile. That start can ask for an
+ * account or download something, and a person does that once. Carbonide asks nothing, so it starts alone in each run.
+ */
 async function prepare(editor, other) {
   const saved = join(profiles, editor.id)
   const note = join(profiles, `${editor.id}.version`)
-  if (!options.prepare && existsSync(saved) && existsSync(note) && readFileSync(note, 'utf8') === editor.version) {
+  if (!editor.isReady && !options.prepare && existsSync(saved) && existsSync(note) && readFileSync(note, 'utf8') === editor.version) {
     return
   }
   newProfile()
-  if (!editor.isReady) {
+  if (editor.isReady) {
+    console.log(`${editor.name}: opening ${OTHER_PROJECT} once with a new profile`)
+    await screen.command('watch')
+    const app = launch(editor, other)
+    if (!(await settle(app, OTHER_PROJECT, SIZES.small.limitMs))) {
+      console.log('  The project was not seen on the screen, so the first open may also have to make the profile.')
+    }
+    await quit(app)
+  } else {
     console.log(`
 ${editor.name} opens now with a new profile. Please do this once:
   1. Close what it shows at first. Sign in only when it does not go on without that.

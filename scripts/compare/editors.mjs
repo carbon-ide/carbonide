@@ -29,7 +29,7 @@ const likeVsCode = (data, project) => [
 
 /**
  * `args` is how the editor starts with a profile and a project. `seed` writes what the profile needs before that.
- * `isReady` says that a new profile asks nothing, so nobody has to go through it by hand.
+ * `isReady` says that a new profile asks nothing, so the tool opens it once without a person.
  */
 export const EDITORS = {
   carbonide: {
