@@ -401,7 +401,7 @@ With a project of 10,000 files:
 
 `npm run perf -- --huge` measures all of them in one or two minutes. It makes the project in a temporary folder and removes it at the end. Close other programs first, because they make the times longer.
 
-- **The project.** It has pages with nested layouts, shared components and helpers, links behind functions of other files, a `middleware`, and some very large files. It is the same each time. Do not make it easier to reach a goal.
+- **The project.** It has pages with nested layouts, shared components and helpers, links behind functions of other files, a `middleware`, and some very large files. It is the same each time. The test puts it in a git repository, because Carbonide asks git which folders are ignored on each open and each update. Do not make it easier to reach a goal.
 - **What is measured.** The background process with its thread and the watcher, from the start of the open or the save of the file until the map is ready for the window. Drawing in the window is not in it. Each start of the app is a new process.
 - **What it prints.** The computer, and for each open and each update the time of every step, when the map was saved, and the memory. One changed file is used by one page, and the other by nearly all pages. The first change after a start takes longer, because it also loads what was remembered. At the end come the size of the saved map and the goals. A goal is met only when the slowest time is under it.
 - **One question to the saved map.** It also times what one function affects, up to 10 steps away, with SQLite.

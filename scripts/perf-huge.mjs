@@ -1,5 +1,5 @@
 // The speed test with 10,000 files and the goals for it. `npm run perf -- --huge` runs it.
-import { fork } from 'node:child_process'
+import { execFileSync, fork } from 'node:child_process'
 import { mkdirSync, readdirSync, statSync } from 'node:fs'
 import { cpus, platform, release, totalmem } from 'node:os'
 import { join } from 'node:path'
@@ -77,6 +77,9 @@ export async function measureHuge(temp) {
   const maps = join(temp, 'huge-maps')
   mkdirSync(maps)
   writeHugeProject(project)
+  // Real projects are in git, and the app asks git on each open and each update. The index is enough for that.
+  execFileSync('git', ['init', '--quiet'], { cwd: project })
+  execFileSync('git', ['-c', 'core.safecrlf=false', 'add', '--all'], { cwd: project })
   const madeAt = performance.now()
   console.log(`Made a project with ${HUGE_PROJECT_FILES.toLocaleString('en-US')} files\n`)
   await buildHost()
