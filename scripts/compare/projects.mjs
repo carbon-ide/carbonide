@@ -1,7 +1,7 @@
 // The projects that every editor opens, and the texts that show on the screen how far an editor is.
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, cpSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HUGE_PROJECT_FILES, writeHugeProject } from '../huge-project.mjs'
 
@@ -81,5 +81,5 @@ export function writeOtherProject(folder) {
 }
 
 export function countFiles(project) {
-  return readdirSync(project, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && !join(entry.parentPath, '/').includes('/.git/')).length
+  return readdirSync(project, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && relative(project, entry.parentPath).split(sep)[0] !== '.git').length
 }

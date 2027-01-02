@@ -20,10 +20,11 @@ it('gives Carbonide a profile that it can read, without its question about the s
 })
 
 it('starts every other editor with its own profile and the project', () => {
-  for (const id of ['zed', 'cursor', 'vscode']) {
+  const user = join('/profile', 'user')
+  for (const [id, data] of Object.entries({ zed: '/profile', cursor: user, vscode: user })) {
     const args = EDITORS[id].args('/profile', '/project')
     expect(args).toContain('/project')
-    expect(args[args.indexOf('--user-data-dir') + 1]).toMatch(/^\/profile/)
+    expect(args[args.indexOf('--user-data-dir') + 1]).toBe(data)
   }
 })
 
@@ -38,8 +39,9 @@ it('keeps the settings of Zed from an earlier start', () => {
 it('takes the release build of Carbonide before an installed one', () => {
   mkdirSync(join(temp, 'mac-arm64'))
   const options = { home: '/home', release: temp }
-  expect(placesOf('carbonide', options)).toEqual([join(temp, 'mac-arm64/Carbonide.app'), '/Applications/Carbonide.app', '/home/Applications/Carbonide.app'])
-  expect(placesOf('zed', options)).toEqual(['/Applications/Zed.app', '/home/Applications/Zed.app'])
+  const installed = (app) => [join('/Applications', app), join('/home', 'Applications', app)]
+  expect(placesOf('carbonide', options)).toEqual([join(temp, 'mac-arm64/Carbonide.app'), ...installed('Carbonide.app')])
+  expect(placesOf('zed', options)).toEqual(installed('Zed.app'))
   expect(placesOf('carbonide', { ...options, named: '/mine.app' })).toEqual(['/mine.app'])
 })
 
