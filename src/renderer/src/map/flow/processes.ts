@@ -449,8 +449,10 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
         const node = nodes.get(from)!
         for (const use of from === id ? [] : (node.code?.uses ?? [])) {
           const kind = use.to === id ? kindOf(nodes, node, use) : null
-          // All that lead to a process of its own ask that one. Any other handler is in each process that asks it.
-          if (kind === 'starts' ? isEntry(id) || key === id : kind === 'requests' && (isEntry(id) || own.has(from))) {
+          // All that lead to a process of its own ask that one. Any other handler is in each process that asks it. What the
+          // page or the screen asks itself is in no process, so it counts wherever the handler is.
+          const isHere = isEntry(id) || isHub(from) || (kind === 'starts' ? key === id : own.has(from))
+          if ((kind === 'requests' || kind === 'starts') && isHere) {
             actions.add(use.text)
           }
         }

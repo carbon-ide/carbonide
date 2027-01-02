@@ -637,6 +637,13 @@ describe('what makes a page work', () => {
       const graph = graphOf(codeNode(panel, 'Panel', ask('requests', 'order')!.uses))
       expect(linesOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Data')))).toEqual(['handler > Order (reads)'])
     })
+
+    it('counts what the screen itself asks for, also when one of its functions asks the same handler', () => {
+      const [, removeLine] = asking('requests', { removeLine: 'removeLine' })
+      const graph = graphOf(codeNode(panel, 'Panel', ask('requests', 'order')!.uses), removeLine!)
+      const lines = linesOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Remove line')))
+      expect(lines).toEqual(expect.arrayContaining(['Data > Order (reads)', 'Data > OrderLine (changes)']))
+    })
   })
 
   it('shows on the map of a model who changes it, who only reads it, and what belongs to it', () => {
