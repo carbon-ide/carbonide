@@ -29,8 +29,14 @@ function runStage(stage, project, maps) {
     child.on('message', (message) => {
       result = message
     })
+    // Before the temporary folder is removed, so the child does not write into it again.
+    const stop = () => child.kill()
+    process.prependListener('exit', stop)
     child.on('error', failed)
-    child.on('exit', (code) => (code === 0 && result ? done(result) : failed(new Error(`The part "${stage}" failed.`))))
+    child.on('exit', (code) => {
+      process.off('exit', stop)
+      return code === 0 && result ? done(result) : failed(new Error(`The part "${stage}" failed.`))
+    })
   })
 }
 

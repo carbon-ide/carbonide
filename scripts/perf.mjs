@@ -25,7 +25,12 @@ if (!isHuge && (!path || rest.length > 0 || (path !== MADE_UP && !existsSync(pat
 
 const temp = mkdtempSync(join(tmpdir(), 'carbonide-perf-'))
 // This also runs after process.exit, which a finally does not.
-process.on('exit', () => rmSync(temp, { recursive: true, force: true }))
+// It tries again for a moment, because a process that was just stopped can still have written a file.
+process.on('exit', () => rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+// Ctrl+C alone would end Node without that.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => process.exit(1))
+}
 
 if (isHuge) {
   await measureHuge(temp)
