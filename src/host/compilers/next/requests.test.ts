@@ -329,26 +329,30 @@ describe('cloud functions and queues of AWS Amplify', () => {
 
   it('takes no `if` about something else for the action when the action has another name', () => {
     const file = 'amplify/functions/data/handler.ts'
-    const waysWith = (...code: string[]): string[] =>
-      waysOf(
-        graphOf({
-          ...AMPLIFY,
-          [file]: [
-            'export const handler = async (event) => {',
-            '  const { action: name, bike } = event',
-            ...code,
-            '}',
-            'async function storeBattery(battery) {}'
-          ],
-          'lib/data.ts': [...AMPLIFY['lib/data.ts'].slice(0, 3), "export async function add() { return invoke({ action: 'addBike' }) }"]
-        })
-      )
+    const graphWith = (...code: string[]): Graph =>
+      graphOf({
+        ...AMPLIFY,
+        'amplify/data/resource.ts': ['const schema = a.schema({ Bike: a.model({ name: a.string() }), Battery: a.model({ name: a.string() }) })'],
+        [file]: [
+          'export const handler = async (event) => {',
+          '  const { action: name, bike } = event',
+          ...code,
+          '}',
+          'async function storeBattery(battery) {}'
+        ],
+        'lib/data.ts': [...AMPLIFY['lib/data.ts'].slice(0, 3), "export async function add() { return invoke({ action: 'addBike' }) }"]
+      })
+    const waysWith = (...code: string[]): string[] => waysOf(graphWith(...code))
     const isElectric = "  if (bike.type === 'electric') {"
     const create = ['  switch (name) {', "    case 'addBike': return client.models.Bike.create(bike)", '  }']
-    expect(waysWith(isElectric, '    await client.models.Battery.create(bike.battery)', '  }', ...create)).toEqual([
-      `add requests handler -> ${file} handler`
+    // The request keeps its action, and what the `if` does counts for it too.
+    const both = graphWith(isElectric, '    await client.models.Battery.create(bike.battery)', '    await storeBattery(bike.battery)', '  }', ...create)
+    expect(waysOf(both)).toEqual([`add requests addBike -> ${file} handler`])
+    expect(both.data!.uses.map(({ model, actions }) => [model, actions])).toEqual([
+      ['Battery', ['addBike', 'electric']],
+      ['Bike', undefined]
     ])
-    // Without such an `if`, nothing in the handler has the wrong action.
+    expect(both.data!.calls).toEqual([{ from: `fn:${file}::handler:0`, to: `fn:${file}::storeBattery:0`, actions: ['addBike', 'electric'] }])
     expect(waysWith(...create)).toEqual([`add requests addBike -> ${file} handler`])
     expect(waysWith(isElectric, '  switch (name) {', "    case 'addBike': return storeBattery(bike.battery)", '  }', '  }')).toEqual([
       `add requests addBike -> ${file} storeBattery`

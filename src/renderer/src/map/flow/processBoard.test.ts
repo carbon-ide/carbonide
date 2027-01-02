@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { assemble } from '../../../../host/compilers/next/assemble'
 import type { Graph, GraphNode } from '../../../../shared/graph'
 import { fileNode, moduleNode } from '../map.fixtures'
 import { codeNode, flowGraph, SHOP_DATA, shopCode, uses } from './flow.fixtures'
@@ -519,6 +520,44 @@ describe('what makes a page work', () => {
     }
     expect(codeIndex(graph).uses.get(`fn:${file}::handler:0`)).toBeUndefined()
     expect(codeIndex(graph).uses.get(`fn:${worker}::handler:0`)?.map(({ to }) => to)).toEqual(['fn:lib/moveBike.ts::moveBike:0'])
+  })
+
+  it('leaves out what a cloud function does for its other actions, also when its action has another name next to a check of a type', () => {
+    const files = {
+      'amplify/backend.ts': [
+        "import { data, mover } from './resource'",
+        'const backend = defineBackend({ data, mover })',
+        'backend.addOutput({ custom: { dataName: backend.data.resources.lambda.functionName } })'
+      ],
+      'amplify/resource.ts': [
+        "export const data = defineFunction({ entry: './data.ts' })",
+        "export const mover = defineFunction({ entry: './mover.ts' })"
+      ],
+      'amplify/data.ts': [
+        "import { moveBike } from './moveBike'",
+        'export const handler = async (event) => {',
+        "  if (event.type === 'warmup') return null",
+        '  const { action: name, bike } = event',
+        '  switch (name) {',
+        "    case 'addBike': return client.models.Bike.create(bike)",
+        "    case 'moveBike': return moveBike(bike)",
+        '  }',
+        '}'
+      ],
+      'amplify/mover.ts': ["import { moveBike } from './moveBike'", 'export const handler = async (event) => moveBike(event.bike)'],
+      'amplify/moveBike.ts': ['export async function moveBike(bike) {}'],
+      'lib/data.ts': [
+        'async function invoke(payload) { return client.send(new InvokeCommand({ FunctionName: outputs.custom.dataName, Payload: payload })) }',
+        "export async function add(bike) { return invoke({ action: 'addBike', bike }) }",
+        "export async function move(bike) { return invoke({ action: 'moveBike', bike }) }"
+      ]
+    }
+    const sources = Object.entries(files).map(([path, lines]): [string, string] => [path, lines.join('\n')])
+    const index = codeIndex(assemble(Object.keys(files), sources, '{}'))
+    const ofAdd = index.uses.get('fn:lib/data.ts::add:0')?.map(({ to }) => to)
+    expect(ofAdd).toContain('fn:amplify/data.ts::handler:0')
+    expect(index.uses.get('fn:amplify/data.ts::handler:0')).toBeUndefined()
+    expect(index.uses.get('fn:amplify/mover.ts::handler:0')?.map(({ to }) => to)).toEqual(['fn:amplify/moveBike.ts::moveBike:0'])
   })
 
   it('shows what an endpoint in pages/api does, and names it by its address', () => {

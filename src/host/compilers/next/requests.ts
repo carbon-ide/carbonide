@@ -24,6 +24,15 @@ type Input = {
 
 export type RemoteUse = { from: string; use: NodeUse }
 
+type RemoteUses = {
+  uses: RemoteUse[]
+  /**
+   * Actions that count for everything in a handler, by its id. Its case for them looks at another name, so the actions of
+   * what it does are about something else.
+   */
+  unclear: ReadonlyMap<string, ReadonlySet<string>>
+}
+
 /** A part of an address that is only known when the app runs is null. */
 type TextPart = string | null
 const FETCHES = /fetch|request|axios|swr/i
@@ -189,11 +198,12 @@ function entryOf(resource: ts.SourceFile, name: string): string | null {
   return ts.isPropertyAssignment(entry) && ts.isStringLiteralLike(entry.initializer) ? entry.initializer.text : null
 }
 
-export function readRemoteUses({ structural, files, sources, nodes, code, resolveFile, modelUses }: Input): RemoteUse[] {
+export function readRemoteUses({ structural, files, sources, nodes, code, resolveFile, modelUses }: Input): RemoteUses {
   const known = new Set(files)
   const { sourceOf, around, topLevel } = code
 
   const uses = new Map<string, RemoteUse>()
+  const unclear = new Map<string, Set<string>>()
   const add = (from: CodeNode | null, kind: 'requests' | 'starts', text: string, at: ts.Node, to: CodeNode | null): void => {
     if (from && to && from.id !== to.id) {
       const use = { kind, text, line: lineOf(at), to: to.id }
@@ -251,7 +261,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       readAmplify(file)
     }
   }
-  return [...uses.values()]
+  return { uses: [...uses.values()], unclear }
 
   function readAmplify(backendFile: string): void {
     const backend = sourceOf(backendFile)
@@ -453,9 +463,12 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
           const found = forAction(handler, action)
           if (found) {
             for (const to of found) {
-              // Another handler has cases of its own. Without one for this action, it is asked for everything. The same when
-              // the case looks at another name, because the actions of its models are then about something else.
-              const isWhole = to.label === 'handler' && (forAction(to, action) === null || isOtherSubject(functionNodeAt(to), action))
+              // Another handler has cases of its own. Without one for this action, it is asked for everything.
+              const isWhole = to.label === 'handler' && forAction(to, action) === null
+              if (to.label === 'handler' && !isWhole && isOtherSubject(functionNodeAt(to), action)) {
+                // The request keeps its action, which tells that the handler does several things.
+                unclear.set(to.id, (unclear.get(to.id) ?? new Set<string>()).add(action))
+              }
               add(from, kind, isWhole ? to.label : action, at, to)
             }
           } else {

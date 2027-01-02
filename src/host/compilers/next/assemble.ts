@@ -319,10 +319,16 @@ export function assembleProject(
     resolveFile,
     modelUses: data.uses
   })
+  for (const own of [...data.uses, ...(data.calls ?? [])]) {
+    const added = remote.unclear.get(own.from)
+    if (own.actions && added) {
+      own.actions = [...new Set([...own.actions, ...added])].sort()
+    }
+  }
   if (data.models.length > 0) {
     graph.data = detachFromSource(data)
   }
-  for (const { from, use } of remote) {
+  for (const { from, use } of remote.uses) {
     const { uses } = nodes.get(from)!.code!
     const after = uses.findIndex(({ line }) => line > use.line)
     uses.splice(after < 0 ? uses.length : after, 0, { ...use, text: detachFromSource(use.text) })
