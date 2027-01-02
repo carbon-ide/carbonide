@@ -23,7 +23,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json --composite false && tsc --noEmit -p tsconfig.web.json --composite false",
     "test": "vitest run",
     "perf": "node scripts/perf.mjs",
-    "perf:project": "node scripts/huge-project.mjs"
+    "perf:project": "node scripts/huge-project.mjs",
+    "perf:editors": "node scripts/compare-editors.mjs"
   },
   "dependencies": {
     "@lydell/node-pty": "1.2.0-beta.19",
