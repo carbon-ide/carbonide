@@ -43,6 +43,8 @@ export type PageProcesses = {
   ways: Way[]
   /** The functions of the page and of the components that are the screen. They are in no process. */
   screen: string[]
+  /** The processes, by their keys, that those functions leave a job. */
+  jobs: string[]
 }
 
 export type CodeIndex = {
@@ -234,7 +236,7 @@ export function pageProcesses(index: CodeIndex, page: string): PageProcesses {
     PAGES_FOLDER.test(file ?? '')
       ? DATA_FUNCTIONS.has(index.nodes.get(id)!.label)
       : node?.badges.includes('server') === true && (!isClient || own.includes(id))
-  const found = file ? findProcesses(index, other ? [...own, other.id] : own, isServer) : { processes: [], ways: [], screen: [] }
+  const found = file ? findProcesses(index, other ? [...own, other.id] : own, isServer) : { processes: [], ways: [], screen: [], jobs: [] }
   index.pages.set(page, found)
   return found
 }
@@ -263,7 +265,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
       for (const use of node.code?.uses ?? []) {
         const { kind, to } = use
         const isAsked = isRemote({ kind: kindOf(nodes, node, use) })
-        if (to !== null && kind !== 'shows' && nodes.has(to) && !around.has(to) && (withEveryday || isAsked || !everyday.has(to))) {
+        // A job for later runs in the background, so it has its process further down.
+        if (to !== null && kind !== 'shows' && kind !== 'starts' && nodes.has(to) && !around.has(to) && (withEveryday || isAsked || !everyday.has(to))) {
           beforeScreen.add(to)
           // What the browser asks for, such as an endpoint, answers on the server.
           if ((isServer(id) && !inBrowser) || isAsked) {
@@ -295,7 +298,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
   }
 
   const ownFunctions = new Set(hub.flatMap((id) => children.get(id) ?? []))
-  const usedByHub = hub.flatMap((id) => linksOf(index, id))
+  const usedByHub = hub.flatMap((id) => linksOf(index, id)).filter(({ kind }) => kind !== 'starts')
   const used = new Set(usedByHub.map(({ to }) => to))
   /** What the page or the screen uses itself. A function that is only written inside it does not count. */
   const usedItself = new Set([...beforeScreen, ...usedByHub.flatMap(({ kind, to }) => (kind === 'inside' ? [] : [to]))])
@@ -426,18 +429,23 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
       ways.set(JSON.stringify([from, to, isJob]), { from, to, isJob })
     }
   }
-  // A job for later is a process of its own, because other pages and clocks can start it too.
+  /** A job for later is a process of its own, because other pages and clocks can start it too. */
+  const jobOf = (to: string): string => {
+    if (!processOf.has(to)) {
+      processOf.set(to, to)
+      const functions = [...reach(index, [to], (other) => isHub(other) || isEntry(other))].sort()
+      processes.push({ key: to, lead: to, starts: ['Background'], steps: stepsOf(index, [to], functions, () => 'Background'), isRest: false })
+    }
+    return processOf.get(to)!
+  }
+  const left = [...around].flatMap((id) => linksOf(index, id)).flatMap(({ kind, to }) => (kind === 'starts' && !isHub(to) ? [to] : []))
+  const jobs = [...new Set(left.sort().map(jobOf))]
   for (let at = 0; at < processes.length; at += 1) {
     const { key, steps } = processes[at]!
     for (const id of steps.flatMap(({ functions }) => functions)) {
       for (const { kind, to } of linksOf(index, id)) {
         if (kind === 'starts') {
-          if (!processOf.has(to)) {
-            processOf.set(to, to)
-            const functions = [...reach(index, [to], (other) => isHub(other) || isEntry(other))].sort()
-            processes.push({ key: to, lead: to, starts: ['Background'], steps: stepsOf(index, [to], functions, () => 'Background'), isRest: false })
-          }
-          addWay(key, processOf.get(to)!, true)
+          addWay(key, jobOf(to), true)
         } else if (processOf.has(to) && isEntry(to)) {
           addWay(key, processOf.get(to)!, false)
         }
@@ -479,7 +487,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
     }
     return asked
   }
-  return { processes: processes.map((process) => ({ ...process, asked: askedBy(process) })), ways: [...ways.values()], screen: [...around] }
+  return { processes: processes.map((process) => ({ ...process, asked: askedBy(process) })), ways: [...ways.values()], screen: [...around], jobs }
 }
 
 /** A step begins where a process does, where it asks another place for something, and where that place answers. */

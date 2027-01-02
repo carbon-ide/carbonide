@@ -654,6 +654,24 @@ describe('what makes a page work', () => {
     expect(linesOf(store)).toEqual(['send > check', 'store > check', 'store > send'])
   })
 
+  it('shows a job that the page or its screen leaves itself in the background', () => {
+    const job = uses('starts', 'handler', 'workers/mail/handler.ts')
+    const worker = codeNode('workers/mail/handler.ts', 'handler', [uses('starts', 'handler', 'workers/log/handler.ts')])
+    const others = [worker, codeNode('workers/log/handler.ts', 'handler')]
+    const panel = uses('shows', 'Panel', 'components/Panel.tsx')
+    for (const nodes of [
+      [codeNode('app/shop/page.tsx', 'ShopPage', [job, panel]), codeNode('components/Panel.tsx', 'Panel')],
+      [codeNode('app/shop/page.tsx', 'ShopPage', [panel]), codeNode('components/Panel.tsx', 'Panel', [job])],
+      [codeNode('app/shop/page.tsx', 'ShopPage', [job])]
+    ]) {
+      const graph = graphWith([...nodes, ...others])
+      const own = { ...graph, nodes: graph.nodes.map((node) => (node.id === SHOP ? { ...node, badges: ['server'] } : node)) }
+      const page = boardOf(own, SHOP)
+      expect(cardsOf(page)).toEqual(['/shop | Open page.tsx', 'Mail | Background', 'Log | Background'])
+      expect(linesOf(page)).toEqual(['/shop > Mail (leaves a job)', 'Mail > Log (leaves a job)'])
+    }
+  })
+
   it('makes a card as tall as its brief, and moves the cards below it down', () => {
     const graph = graphWith(shopCode())
     const long = 'Checks the order, saves it and tells the customer about it by mail. '.repeat(4).trim()

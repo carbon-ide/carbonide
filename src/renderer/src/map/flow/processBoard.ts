@@ -359,10 +359,13 @@ function pagePart(index: CodeIndex, page: string, size: string): Part {
   return { name: label, text: doc, detail, size, briefId: page, file: file!, line: null, type: 'brief', codeId: null, fields: [] }
 }
 
-function pageBoard(index: CodeIndex, shown: Shown, page: string, { processes, ways, screen }: PageProcesses): PartBoard {
+function pageBoard(index: CodeIndex, shown: Shown, page: string, { processes, ways, screen, jobs }: PageProcesses): PartBoard {
   const open = { id: page, part: pagePart(index, page, '') }
   const items = processes.map((process) => ({ id: processId(page, process.key), part: processPart(index, process) }))
-  const byId = ways.map(({ from, to, isJob }) => ({ from: processId(page, from), to: processId(page, to), isJob }))
+  const byId = [
+    ...jobs.map((to) => ({ from: page, to: processId(page, to), isJob: true })),
+    ...ways.map(({ from, to, isJob }) => ({ from: processId(page, from), to: processId(page, to), isJob }))
+  ]
   // What a component uses outside of its functions, as in `useEffect`, is in no process.
   const models = modelItems(index, page, [{ id: page, functions: screen }])
   return { name: open.part.name, ...place(open, [...items, ...models.items], [...byId, ...models.ways], shown) }
