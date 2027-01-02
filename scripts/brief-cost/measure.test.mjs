@@ -183,6 +183,41 @@ describe('measuring a first fill', () => {
     expect(readResults(file).runs).toMatchObject([{ status: 'complete' }])
   }, 120_000)
 
+  it('measures another model and mode on their own, and keeps the source that is known', async () => {
+    const root = makeBigProject()
+    const file = join(tempFolder(), 'results.json')
+    const claude = fakeClaude()
+    const projects = [{ name: 'small', folder: root }]
+    await start(root, file, claude.make(true))
+    await start(root, file, claude.make(true), { projects, model: 'claude-other' })
+    await start(root, file, claude.make(true), { projects, permissionMode: 'accept-edits' })
+    await start(root, file, claude.make(true), { projects, model: 'claude-other' })
+    const results = readResults(file)
+    expect(results.runs.map(({ model, permissionMode }) => [model, permissionMode])).toEqual([
+      [null, 'supervised'],
+      ['claude-other', 'supervised'],
+      [null, 'accept-edits']
+    ])
+    expect(summarize(results).map(({ mode, complete }) => [mode, complete])).toEqual([['supervised', 1], ['supervised', 1], ['accept-edits', 1]])
+    expect(results.projects.small.source).toBe('made up')
+  }, 120_000)
+
+  it('only counts when that is asked for, and refuses runs of another commit in the same file', async () => {
+    const root = makeBigProject()
+    const file = join(tempFolder(), 'results.json')
+    const claude = fakeClaude()
+    expect(await start(root, file, claude.make(true), { countOnly: true })).toBeNull()
+    expect(readResults(file)).toMatchObject({ projects: { small: { files: 24 } }, runs: [] })
+    expect(claude.prompts).toEqual([])
+
+    await start(root, file, claude.make(true))
+    const count = claude.prompts.length
+    put(root, 'lib/new.ts', 'export const a = 1\n')
+    commitAll(root)
+    await expect(start(root, file, claude.make(true))).rejects.toThrow('at another commit')
+    expect(claude.prompts).toHaveLength(count)
+  }, 120_000)
+
   it('refuses a project with changes that no commit has', async () => {
     const root = makeBigProject()
     put(root, 'lib/new.ts', 'export const a = 1\n')

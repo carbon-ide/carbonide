@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createAgent, refusalOf } from './agents.mjs'
 import { copyProject, countProject, fillBriefs, openProject } from './fill.mjs'
-import { spentByClaude } from './report.mjs'
+import { caseOf, spentByClaude } from './report.mjs'
 
 export function readResults(file) {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { projects: {}, skipped: {}, runs: [] }
@@ -56,7 +56,7 @@ export async function measure(app, { projects, agents, runs, budgetUsd, model, p
     if (known && known.commit !== counted.commit && results.runs.some((run) => run.project === project.name)) {
       throw new Error(`The results have runs of ${project.name} at another commit. Use another file for the new ones.`)
     }
-    results.projects[project.name] = { source: project.source, ...counted }
+    results.projects[project.name] = { source: project.source ?? known?.source ?? project.name, ...counted }
     log(`${project.name}: ${counted.files} files, ${counted.symbols} symbols, ${counted.groups} features and capabilities, ${counted.requests} requests`)
     save()
   }
@@ -65,7 +65,8 @@ export async function measure(app, { projects, agents, runs, budgetUsd, model, p
   }
 
   for (const { project, agent: provider } of plannedCases(projects, agents)) {
-    const isOwn = (run) => run.project === project.name && run.agent === provider
+    const planned = { project: project.name, agent: provider, permissionMode, model: model ?? null }
+    const isOwn = (run) => caseOf(run) === caseOf(planned)
     while (results.runs.filter((run) => isOwn(run) && run.status === 'complete').length < runs) {
       const spent = spentByClaude(results)
       if (spent >= budgetUsd) {
@@ -80,7 +81,7 @@ export async function measure(app, { projects, agents, runs, budgetUsd, model, p
         }
         delete results.skipped[provider]
         log(`${project.name} with ${provider}, run ${results.runs.filter(isOwn).length + 1}:`)
-        const entry = { project: project.name, agent: provider, permissionMode, startedAt: new Date().toISOString() }
+        const entry = { ...planned, startedAt: new Date().toISOString() }
         results.runs.push(entry)
         return fillBriefs(opened, { meter, provider, model, permissionMode, record: entry, save, log })
       })

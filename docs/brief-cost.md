@@ -129,7 +129,7 @@ This starts real agents and uses the plans that are signed in. It never signs in
    npm run brief-cost -- --agents cursor small=<folder>
    ```
 
-4. The script prints the tables. It saves after each request to `docs/brief-cost.json`, or to the file of `--out`. Complete runs in that file are not done again, so use a new file to measure from the start. The projects here were `small=fixtures/bike-depot` and a clone of `shadcn-ui/taxonomy` at the commit above. `--source <name>=<url>` sets where a project is from in the report.
+4. The script prints the tables. It saves after each request to `docs/brief-cost.json`, or to the file of `--out`. Complete runs in that file with the same `--model` and `--mode` are not done again, so use a new file to measure from the start. The projects here were `small=fixtures/bike-depot` and a clone of `shadcn-ui/taxonomy` at the commit above. `--source <name>=<url>` sets where a project is from in the report.
 
 No new run starts once the Claude runs in the file cost $60 (`--budget`), or after a usage limit. A run that has started is finished.
 

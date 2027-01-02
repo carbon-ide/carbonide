@@ -49,7 +49,7 @@ try {
 const { values, positionals } = parsed
 const pair = (text) => [text.slice(0, text.indexOf('=')), text.slice(text.indexOf('=') + 1)]
 const sources = new Map(values.source.map(pair))
-const projects = positionals.map(pair).map(([name, folder]) => ({ name, folder: resolve(folder), source: sources.get(name) ?? name }))
+const projects = positionals.map(pair).map(([name, folder]) => ({ name, folder: resolve(folder), source: sources.get(name) }))
 const agents = values.agents.split(',')
 const [runs, budgetUsd] = [Number(values.runs), Number(values.budget)]
 if (

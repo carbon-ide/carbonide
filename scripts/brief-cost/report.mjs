@@ -17,22 +17,25 @@ function spread(values) {
     : { mean: mean(values), low: Math.min(...values), high: Math.max(...values) }
 }
 
-/** One entry for each project and agent, from its complete runs. */
+/** Runs with the same one can be compared. Early runs have no mode and no model, which were the default ones. */
+export const caseOf = ({ project, agent, permissionMode, model }) => JSON.stringify([project, agent, permissionMode ?? 'supervised', model ?? null])
+
+/** One entry for each project, agent, mode and model that was asked for, from its complete runs. */
 export function summarize(results) {
   const cases = new Map()
   for (const run of results.runs) {
-    const key = `${run.project}\n${run.agent}`
+    const key = caseOf(run)
     cases.set(key, [...(cases.get(key) ?? []), run])
   }
   return [...cases.values()].map((runs) => {
-    const [{ project, agent }] = runs
+    const [{ project, agent, permissionMode: mode = 'supervised' }] = runs
     const { files, briefs } = results.projects[project]
     const complete = runs.filter(({ status }) => status === 'complete')
     const all = (read) => spread(complete.map(read))
     return {
       project,
       agent,
-      modes: [...new Set(complete.map(({ permissionMode = 'supervised' }) => permissionMode))],
+      mode,
       models: [...new Set(complete.flatMap(({ models }) => models))],
       complete: complete.length,
       failed: runs.length - complete.length,
@@ -95,13 +98,11 @@ export function renderReport(results) {
       [name, project.source, `\`${project.commit.slice(0, 12)}\``, project.codeFiles, project.files, project.symbols, project.groups, project.briefs]
     )
   )
+  const namesOf = ({ project, agent, mode, models }) => [project, agent, mode, models.join(', ') || 'not reported']
   const totals = table(
     ['Project', 'Agent', 'Mode', 'Model', 'Complete runs', 'Input', 'Cache writes', 'Cache reads', 'Output', 'Cost', 'Requests', 'Time'],
     measured.map((entry) => [
-      entry.project,
-      entry.agent,
-      entry.modes.join(', '),
-      entry.models.join(', ') || 'not reported',
+      ...namesOf(entry),
       entry.complete,
       ...TOKEN_KINDS.map((kind) => show(entry.tokens[kind], count)),
       show(entry.costUsd, dollars),
@@ -110,10 +111,9 @@ export function renderReport(results) {
     ])
   )
   const each = table(
-    ['Project', 'Agent', 'Cost per file', 'Cost per brief', 'Tokens per file', `Estimate for ${count(LARGE_PROJECT_FILES)} files`],
+    ['Project', 'Agent', 'Mode', 'Model', 'Cost per file', 'Cost per brief', 'Tokens per file', `Estimate for ${count(LARGE_PROJECT_FILES)} files`],
     measured.map((entry) => [
-      entry.project,
-      entry.agent,
+      ...namesOf(entry),
       show(entry.costPerFile, smallDollars),
       show(entry.costPerBrief, smallDollars),
       show(entry.tokensPerFile, count),
@@ -124,7 +124,7 @@ export function renderReport(results) {
     .filter(({ held }) => held)
     .map(
       (entry) =>
-        `${entry.project}, ${entry.agent}:\n\n${table(
+        `${namesOf(entry).join(', ')}:\n\n${table(
           ['Part of the context', 'Counted once', 'Counted for each call that had it'],
           Object.entries(entry.held).map(([kind, share]) => [PART_NAMES[kind], percent(entry.added[kind] ?? 0), percent(share)])
         )}`
