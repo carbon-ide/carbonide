@@ -3,7 +3,6 @@ import { appendFileSync, mkdtempSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { serialize } from 'node:v8'
-import { build } from 'vite'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = join(root, 'out', 'perf')
@@ -22,6 +21,8 @@ const QUIET_MS = 1500
 const BUSY = 0.25
 
 export async function buildHost() {
+  // Only here, so that a process that only measures does not have Vite in its memory.
+  const { build } = await import('vite')
   await build({
     configFile: false,
     root,
