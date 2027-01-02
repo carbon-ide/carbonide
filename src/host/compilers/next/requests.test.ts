@@ -154,7 +154,9 @@ describe('requests to endpoints', () => {
           ...API,
           'lib/http.ts': [
             `export const askRequest = ${helper}`,
-            "export function sendRequest(url, init) { return fetch(url, { ...init, credentials: 'include' }) }"
+            "export function sendRequest(url, init) { return fetch(url, { ...init, credentials: 'include' }) }",
+            'function getRequestHeaders() { return {} }',
+            "function fetchToken() { return fetch('/api/token', { method: 'POST' }) }"
           ],
           'lib/call.ts': ["import { askRequest } from './http'", 'export async function call(name, bike) {', ...calls, '}']
         })
@@ -176,6 +178,8 @@ describe('requests to endpoints', () => {
     // One that hands its options on is a GET without a method.
     for (const helper of [
       '(url, options) => fetch(url, options)',
+      '(...args) => fetch(...args)',
+      '(url, ...rest) => fetch(url, ...rest)',
       '(url, options = {}) => sendRequest(url, { ...options, headers: {} })',
       "(url, { method = 'GET', body } = {}) => fetch(url, { method, body })",
       "(url, options) => fetch(url, { method: options?.method ?? 'GET' })"
@@ -185,10 +189,29 @@ describe('requests to endpoints', () => {
       expect(asking(helper, "askRequest('/api/bikes', bike)"), helper).toEqual([])
     }
     expect(asking("(url, method = 'POST') => fetch(url, { method })", "askRequest('/api/bikes')")).toEqual(['POST'])
+    // Another argument can be the method, but not one such as a number.
+    for (const helper of [
+      "(url, method = 'GET', body) => fetch(url, { method, body: JSON.stringify(body) })",
+      '(url, method, body) => fetch(url, { method, body })'
+    ]) {
+      expect(asking(helper, "askRequest('/api/bikes', 'POST', { name })", "askRequest('/api/bikes', bike, { name })"), helper).toEqual([])
+    }
+    const waiting = '(url, options, seconds) => fetch(url, options)'
+    expect(asking(waiting, "askRequest('/api/bikes', { cache: 'no-store' }, 3)")).toEqual(['GET'])
+    // A call of itself, or of a function that sends nothing for it, changes no method.
+    for (const helper of [
+      'async (url, options = {}, retries = 3) => { try { return await fetch(url, options) } catch { return askRequest(url, options, retries - 1) } }',
+      'async (url, options) => { await getRequestHeaders(); return fetch(url, options) }',
+      'async (url, options) => { await fetchToken(); return fetch(url, options) }'
+    ]) {
+      expect(asking(helper, "askRequest('/api/bikes')", "askRequest('/api/bikes', { method: 'POST' })"), helper).toEqual(['GET', 'POST'])
+    }
+    expect(asking('(url) => getRequestHeaders()', "askRequest('/api/bikes')")).toEqual([])
     // It is not clear which method these have.
     for (const helper of [
       "(url, body) => fetch(url, { method: body ? 'POST' : 'GET' })",
       '(url, body) => fetch(url, optionsFor(body))',
+      "(url, body) => { const all = [url, { method: 'POST', body }]; return fetch(...all) }",
       "(url, body) => body ? fetch(url, { method: 'POST' }) : fetch(url)"
     ]) {
       expect(asking(helper, "askRequest('/api/bikes', { name })", "askRequest('/api/bikes')"), helper).toEqual([])

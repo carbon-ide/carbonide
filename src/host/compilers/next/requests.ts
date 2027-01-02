@@ -99,6 +99,17 @@ function methodText(node: ts.Expression, lookUp: LookUp): string | null {
 /** The code can still set the method of an object that has a name. */
 const isChanged = (given: ts.Expression): boolean => ts.isIdentifier(given) && given.getSourceFile().text.includes(`${given.text}.method`)
 
+/** Whether an argument can be the method of a request, as in `apiRequest(url, 'POST', body)`. */
+function canBeMethod(node: ts.Expression, lookUp: LookUp): boolean {
+  const own = plain(node)
+  const isOther =
+    ts.isNumericLiteral(own) ||
+    ts.isFunctionLike(own) ||
+    [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(own.kind) ||
+    objectOf(own, lookUp) !== null
+  return !isOther && textsOf(own, lookUp).some((parts) => parts.includes(null) || METHODS.includes(parts.join('').toUpperCase()))
+}
+
 /** Whether a value comes from who calls the function, with the value that it has when they give none. */
 function givenBy(node: ts.Expression, lookUp: LookUp, depth = 0): { otherwise: ts.Expression | null } | null {
   const own = plain(node)
@@ -196,7 +207,8 @@ function methodsOf(call: ts.CallExpression, lookUp: LookUp, helper: Sent | null 
     return []
   }
   if (!method) {
-    return at === 0 || helper ? otherwise : []
+    const isClear = helper ? !others.some((own) => canBeMethod(own, lookUp)) : at === 0
+    return isClear ? otherwise : []
   }
   return ts.isPropertyAssignment(method)
     ? textsOf(method.initializer, lookUp).flatMap((parts) => (parts.length === 1 && parts[0] ? [parts[0].toUpperCase()] : []))
@@ -336,24 +348,33 @@ export function readRemoteUses({ structural, basePath, files, sources, nodes, co
     const to = around(call)?.code.uses.find((use) => use.kind === 'calls' && use.text === text)?.to
     return to ? ((byId.get(to) as CodeNode | undefined) ?? null) : null
   }
-  const sentByHelper = new Map<string, Sent | null>()
-  /** The method that a function of the project sends a request with. Null when that is not clear. */
-  const sentFrom = (helper: CodeNode): Sent | null => {
-    const before = sentByHelper.get(helper.id)
-    if (before !== undefined) {
-      return before
+  const sentByHelper = new Map<string, Sent | null | undefined>()
+  /**
+   * The method that a function of the project sends a request with. Null when that is not clear, and undefined when it sends
+   * none for who calls it.
+   */
+  const sentFrom = (helper: CodeNode): Sent | null | undefined => {
+    if (sentByHelper.has(helper.id)) {
+      return sentByHelper.get(helper.id)
     }
-    // A helper that leads back to itself adds nothing.
+    // Two helpers that lead to each other are not clear.
     sentByHelper.set(helper.id, null)
     const all = functionNodeAt(helper)
+    if (ts.isSourceFile(all)) {
+      return null
+    }
     const found: Array<Sent | null> = []
     visit(all, (node) => {
-      if (ts.isSourceFile(all) || !ts.isCallExpression(node)) {
+      if (!ts.isCallExpression(node)) {
         return
       }
       const name = calledName(node.expression) ?? ''
       const inner = FETCHES.test(name) ? calledIn(node) : null
       if (!inner && !axiosMethod(node) && !/^(fetch|axios|request|useSWR.*)$/.test(name)) {
+        return
+      }
+      // A call of itself, as for another try, and one of a function such as `getRequestHeaders()` add no method.
+      if (inner && (inner.id === helper.id || sentFrom(inner) === undefined)) {
         return
       }
       const address = node.arguments[0]
@@ -365,13 +386,14 @@ export function readRemoteUses({ structural, basePath, files, sources, nodes, co
     })
     const [first] = found
     const isClear = first && found.every((sent) => sent?.method === first.method)
-    const sent = isClear ? { ...first, isFixed: found.every((own) => own?.isFixed) } : null
+    const clear = isClear ? { ...first, isFixed: found.every((own) => own?.isFixed) } : null
+    const sent = found.length === 0 ? undefined : clear
     sentByHelper.set(helper.id, sent)
     return sent
   }
   /** The method of a request inside such a function. */
   const sentIn = (call: ts.CallExpression, helper: CodeNode | null): Sent | null => {
-    const inner = helper && sentFrom(helper)
+    const inner = helper && (sentFrom(helper) ?? null)
     if (axiosMethod(call) || /^useSWR/.test(calledName(call.expression) ?? '') || inner?.isFixed) {
       const [method] = methodsOf(call, lookUp, inner ?? undefined)
       return method ? { method, isFixed: true, isNamed: true } : null
@@ -382,6 +404,11 @@ export function readRemoteUses({ structural, basePath, files, sources, nodes, co
     const [first, ...others] = call.arguments
     const given = first && objectOf(first, lookUp) ? first : others.find((own) => objectOf(own, lookUp)) ?? others[0]
     const without: Sent = inner ?? { method: 'GET', isFixed: true, isNamed: false }
+    const spread = [first, given].find((own) => own && ts.isSpreadElement(own))
+    if (spread && ts.isSpreadElement(spread)) {
+      // The options can be in there, as in `(...args) => fetch(...args)`.
+      return givenBy(spread.expression, lookUp) ? { ...without, isFixed: false } : null
+    }
     if (!given) {
       return without
     }
@@ -412,7 +439,7 @@ export function readRemoteUses({ structural, basePath, files, sources, nodes, co
         return
       }
       const helper = calledIn(node)
-      const methods = methodsOf(node, lookUp, helper ? sentFrom(helper) : undefined)
+      const methods = methodsOf(node, lookUp, helper ? (sentFrom(helper) ?? null) : undefined)
       for (const endpoint of found) {
         if (endpoint && PAGES_API.test(endpoint.file)) {
           // One function takes every method there, so it is the right one also when the method is not clear.
