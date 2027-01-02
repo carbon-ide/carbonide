@@ -135,6 +135,9 @@ function actionSubject(node: ts.Node): string | null {
   return subject && ACTION_NAMES.has(calledName(subject) ?? '') ? subject.getText() : null
 }
 
+/** The text that an `if` from `subjectOf` compares with. */
+const textOf = (node: ts.IfStatement): string => ((node.expression as ts.BinaryExpression).right as ts.StringLiteralLike).text
+
 /** Whether the code never goes on after this statement. */
 function leaves(last: ts.Statement | undefined): boolean {
   if (!last) {
@@ -183,11 +186,12 @@ export function actionsAt(node: ts.Node): string[] | null {
       outer = actionSubject(chooser) === null ? null : actionsOfCase(parent)
     } else if (ts.isIfStatement(parent) && child === parent.thenStatement) {
       chooser = parent
-      outer = actionSubject(parent) === null ? null : [((parent.expression as ts.BinaryExpression).right as ts.StringLiteralLike).text]
+      outer = actionSubject(parent) === null ? null : [textOf(parent)]
     }
     if (chooser && subjectOf(chooser) && actionSubject(chooser) === null) {
-      // The action can have another name here, and then what was found inside is about something else.
-      found = null
+      // The action can have another name here, so the code also counts for the texts of this check.
+      const texts: string[] | null = ts.isCaseClause(parent) ? actionsOfCase(parent) : [textOf(parent as ts.IfStatement)]
+      found = found && texts && [...new Set([...found, ...texts])].sort()
     }
     if (outer) {
       // Code inside two of them only runs for the actions that both have.

@@ -157,10 +157,10 @@ describe('the models of AWS Amplify', () => {
         'changes Bike for all',
         'reads Ride for all'
       ])
-      // The action can have another name, and then an `if` inside its case is about something else.
+      // The action can have another name, and then an `if` inside its case is about something else. Both texts count.
       const named = '  const { action: name, bike } = event'
       const inCase = ['      await putItem(table.bikes, bike)', "      if (bike.type === 'electric') await putItem(table.rides, bike.ride)"]
-      const both = ['changes Bike for all', 'changes Ride for all']
+      const both = ['changes Bike for all', 'changes Ride for addBike, electric']
       expect(inHandler(named, '  switch (name) {', "    case 'addBike':", ...inCase, '  }')).toEqual(both)
       expect(inHandler(named, "  if (name === 'addBike') {", ...inCase, '  }')).toEqual(both)
     })
@@ -176,6 +176,34 @@ describe('the models of AWS Amplify', () => {
           '  }'
         )
       ).toEqual(['changes Ride for addRide'])
+      expect(
+        inHandler(
+          '  switch (event.action) {',
+          "    case 'addRide':",
+          "    case 'saveRide':",
+          "      if (event.ride.status === 'open') {",
+          "        if (event.action === 'addRide') await putItem(table.rides, event.ride)",
+          '      }',
+          '  }'
+        )
+      ).toEqual(['changes Ride for addRide'])
+    })
+
+    it('keep the action inside a check of something else', () => {
+      const cases = [
+        '    switch (event.action) {',
+        "      case 'list': return getItem(table.rides, event.id)",
+        "      case 'save': return putItem(table.rides, event.ride)",
+        '    }'
+      ]
+      expect(inHandler('  switch (event.entity) {', "    case 'ride':", ...cases, '  }')).toEqual([
+        'changes Ride for ride, save',
+        'reads Ride for list, ride'
+      ])
+      expect(inHandler("  if (typeof event.action === 'string') {", ...cases, '  }')).toEqual([
+        'changes Ride for save, string',
+        'reads Ride for list, string'
+      ])
     })
   })
 
