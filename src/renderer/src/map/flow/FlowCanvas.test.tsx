@@ -461,6 +461,30 @@ describe('the pages flow', () => {
     expect(crumbs()).toEqual(['pages', '/shop'])
   })
 
+  it('opens a card once with a double click', async () => {
+    const onOpenFile = vi.fn()
+    render(canvas({ graph: shopWithCode(), selected: 'route:/shop', onOpenFile }))
+    const doubleClick = (head: () => HTMLElement): void => {
+      fireEvent.click(head(), { detail: 1 })
+      fireEvent.click(head(), { detail: 2 })
+    }
+    // The page is selected, so the first click opens it. Its card then stands for the file.
+    doubleClick(() => card('/shop'))
+    expect(crumbs()).toEqual(['pages', '/shop'])
+    expect(onOpenFile).not.toHaveBeenCalled()
+    await frames()
+    doubleClick(() => part('Smaller parts'))
+    expect(crumbs()).toEqual(['pages', '/shop', 'Smaller parts'])
+    // This card has no line, so the first click shows its code.
+    doubleClick(() => part('Toggle'))
+    // The code comes a moment later.
+    await frames()
+    expect(part('Toggle')).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(part('Toggle'), { detail: 1 })
+    expect(part('Toggle')).toHaveAttribute('aria-expanded', 'false')
+    await frames()
+  })
+
   it('says it when the code of a card cannot be read', async () => {
     render(canvas({ graph: shopWithCode(), readFile: async () => Promise.reject(new Error('gone')) }))
     openCard(() => card('/shop'))

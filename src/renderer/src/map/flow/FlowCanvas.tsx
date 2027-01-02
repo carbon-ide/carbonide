@@ -486,13 +486,20 @@ function FlowCanvasInner({
   const isOwnControl = ({ target }: { target: EventTarget }): boolean =>
     (target as Element).closest(`[${OWN_CONTROL}], [data-code]`) !== null
 
+  /** Whether the last click opened something. The rest of a double click would close it, or hit what came in its place. */
+  const hasOpened = useRef(false)
   /** The first click lights up what belongs to a card, and the next one opens it. */
   const onNodeClick: NodeMouseHandler<FlowNode> = (event, node) => {
     if (isOwnControl(event)) {
       return
     }
+    if (event.detail > 1 && hasOpened.current) {
+      return
+    }
+    hasOpened.current = false
     if (node.type === 'page') {
       if (node.id === selected) {
+        hasOpened.current = true
         openPage(node.data.card)
         return
       }
@@ -508,6 +515,7 @@ function FlowCanvasInner({
       if (card.id !== picked && !unfolded.has(card.id) && !card.isOpen && pathThrough(card.id, board.lines)) {
         setPicked(card.id)
       } else {
+        hasOpened.current = true
         openPart(card)
       }
     } else if (node.type === 'heading') {
