@@ -169,10 +169,16 @@ function actionsAt(node: ts.Node): string[] | null {
   let found: string[] | null = null
   let child = node
   for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
+    let outer: string[] | null = null
     if (ts.isCaseClause(parent) && child !== parent.expression && actionSubject(parent.parent.parent) !== null) {
-      found = actionsOfCase(parent) ?? found
+      outer = actionsOfCase(parent)
     } else if (ts.isIfStatement(parent) && child === parent.thenStatement && actionSubject(parent) !== null) {
-      found = [((parent.expression as ts.BinaryExpression).right as ts.StringLiteralLike).text]
+      outer = [((parent.expression as ts.BinaryExpression).right as ts.StringLiteralLike).text]
+    }
+    if (outer) {
+      // Code inside two of them only runs for the actions that both have.
+      const both: string[] = found?.filter((action) => outer.includes(action)) ?? []
+      found = both.length > 0 ? both : outer
     }
     child = parent
   }

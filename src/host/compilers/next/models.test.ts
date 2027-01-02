@@ -114,6 +114,17 @@ describe('the models of AWS Amplify', () => {
           '  return client.models.Bike.delete(event)'
         )
       ).toEqual(['changes Bike for all', 'changes Ride for all', 'reads Bike for bike'])
+      expect(
+        inHandler(
+          '  switch (event.action) {',
+          "    case 'addRide':",
+          "    case 'saveRide':",
+          '      await putItem(table.rides, event.ride)',
+          "      if (event.action === 'addRide') await putItem(table.bikes, event.bike)",
+          '      return null',
+          '  }'
+        )
+      ).toEqual(['changes Bike for addRide', 'changes Ride for addRide, saveRide'])
     })
 
     it('keep the actions of cases that go on into the next one, and of one line', () => {
