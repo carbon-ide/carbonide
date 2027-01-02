@@ -18,7 +18,7 @@ Then write here where Carbonide is slower, which step takes the time, and what w
 
 1. Install the editors that you want to compare, and the command line tools of Xcode with `xcode-select --install`. The tool installs nothing. It leaves out an editor that is missing, and says so.
 2. Make the release build of Carbonide with `npm ci`, `npm run build` and `npm run dist`. The tool takes the one in `release/` first, and then an installed one. `--carbonide <path>` names another.
-3. Set macOS to English, because the tool looks for the Cancel button of the dialog that opens a folder. Plug in the Mac, and quit all editors and other programs.
+3. Set macOS to English, because the tool looks for the Cancel button of the dialog that opens a folder. Use only one screen and disconnect the others, because the tool reads only the main one and never sees an editor on another. Plug in the Mac, and quit all editors and other programs.
 4. Compare the options of VS Code and Cursor with `code --help` and `cursor --help`, see [Settings](#settings).
 5. Run `npm run perf:editors` in the Terminal app. At the first start, macOS asks for two permissions for Terminal: Screen & System Audio Recording, and Accessibility. Allow both, quit Terminal, and run it again.
 6. Zed, Cursor and VS Code each open once with a new profile. The tool prints what to do there, such as closing the welcome page. This happens again only after an update of the editor, or with `--prepare`.
