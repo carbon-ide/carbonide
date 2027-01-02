@@ -112,7 +112,7 @@ It takes at least 500 requests for the files, and 600 to 800 with features and c
 
 ## Repeat the test
 
-This starts real agents and uses the plans that are signed in. It never signs in, and it takes the API keys of Claude and Codex out of the environment.
+This starts real agents and uses the plans that are signed in. It never signs in, and it takes the API keys of Claude and Codex out of the environment. It also refuses a Claude or Codex that is signed in with a key.
 
 1. Get each Next.js project as a git folder without changes. Only tracked files are copied, and the folder stays as it is.
 2. Look at the size first. This starts no agent:

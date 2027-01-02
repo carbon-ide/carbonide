@@ -122,6 +122,8 @@ export type AdapterLoginStatus = {
   provider: VendorProvider
   state: AdapterLoginState
   hint: string | null
+  /** Codex says if its login is a ChatGPT plan. Another one, such as a saved API key, can be billed by the token. */
+  plan?: boolean
 }
 
 export type AdapterDescriptor = {
@@ -584,7 +586,8 @@ export function isAdapterLoginStatus(value: unknown): value is AdapterLoginStatu
   return (
     isVendorProvider(status.provider) &&
     ['ready', 'missing', 'unavailable', 'not-added'].includes(status.state) &&
-    (status.hint === null || typeof status.hint === 'string')
+    (status.hint === null || typeof status.hint === 'string') &&
+    (status.plan === undefined || typeof status.plan === 'boolean')
   )
 }
 

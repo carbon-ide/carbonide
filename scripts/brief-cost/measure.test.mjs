@@ -2,9 +2,10 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { commitAll, makeProject, put, writeBriefs, GREET_DRAFTS } from '../../src/host/briefs/testkit'
-import { createAgent, planEnvironment } from './agents.mjs'
+import { createAgent, planEnvironment, refusalOf } from './agents.mjs'
 import * as app from './app'
 import { measure, plannedCases, readResults } from './measure.mjs'
 import { renderReport, summarize } from './report.mjs'
@@ -238,6 +239,15 @@ describe('the choice of runs and the report', () => {
   it('takes the keys away that are billed by the token', () => {
     const env = { PATH: '/bin', ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'b', CLAUDECODE: '1', CLAUDE_CODE_SSE_PORT: '1', CLAUDE_CONFIG_DIR: '/c', CURSOR_API_KEY: 'd' }
     expect(planEnvironment(app, env)).toEqual({ PATH: '/bin', CLAUDE_CONFIG_DIR: '/c', CURSOR_API_KEY: 'd' })
+  })
+
+  it('refuses a Codex that is signed in with a key', async () => {
+    const server = fileURLToPath(new URL('../../src/host/adapters/fake-codex-app-server.mjs', import.meta.url))
+    const codex = (account) =>
+      app.createCodexAdapter({ command: process.execPath, args: [server], env: { PATH: process.env.PATH, HOME: tempFolder(), FAKE_CODEX_ACCOUNT: account } })
+    expect(await refusalOf(codex('key'))).toContain('not signed in with ChatGPT')
+    expect(await refusalOf(codex('none'))).toContain('missing')
+    expect(await refusalOf(codex(''))).toBeNull()
   })
 
   it('gives the mean and the range, and does not guess what was not reported', () => {

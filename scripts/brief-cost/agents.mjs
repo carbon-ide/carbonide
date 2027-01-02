@@ -38,5 +38,9 @@ export function createAgent(provider, app, { folder, env = process.env, claude =
 /** Why the agent cannot be measured, or null. It never signs in. */
 export async function refusalOf(adapter) {
   const login = adapter.login ? await adapter.login() : (await adapter.probe()).login
-  return login.state === 'ready' ? null : `${login.state}: ${login.hint ?? 'not signed in'}`
+  if (login.state !== 'ready') {
+    return `${login.state}: ${login.hint ?? 'not signed in'}`
+  }
+  // Codex keeps a key that it was signed in with, also when the environment has none.
+  return login.plan === false ? 'no plan: Codex is not signed in with ChatGPT, so each token could be billed' : null
 }

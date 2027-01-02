@@ -300,7 +300,12 @@ function opened(params) {
 
 const methods = {
   'account/read': () => ({
-    account: FAKE_CODEX_ACCOUNT === 'none' ? null : { type: 'chatgpt', email: 'user@example.com', planType: 'plus' },
+    account:
+      FAKE_CODEX_ACCOUNT === 'none'
+        ? null
+        : FAKE_CODEX_ACCOUNT === 'key'
+          ? { type: 'apiKey' }
+          : { type: 'chatgpt', email: 'user@example.com', planType: 'plus' },
     requiresOpenaiAuth: true
   }),
   'configRequirements/read': () => ({ requirements: JSON.parse(FAKE_CODEX_REQUIREMENTS ?? 'null') }),
