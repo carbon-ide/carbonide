@@ -258,6 +258,8 @@ describe('isGraph', () => {
       const model = { name: 'Bike', file: 'data.ts', line: 1, doc: null, fields: [{ name: 'id', type: 'id', required: true, to: null }] }
       expect(isGraph({ ...EMPTY_GRAPH, data: { models: [model], uses: [use] } })).toBe(true)
       expect(isGraph({ ...EMPTY_GRAPH, data: { models: [model], uses: [{ ...use, kind: 'eats' }] } })).toBe(false)
+      expect(isGraph({ ...EMPTY_GRAPH, data: { models: [model], uses: [{ ...use, actions: ['order'] }] } })).toBe(true)
+      expect(isGraph({ ...EMPTY_GRAPH, data: { models: [model], uses: [{ ...use, actions: 'order' }] } })).toBe(false)
       expect(isGraph({ ...EMPTY_GRAPH, data: { models: [{ ...model, fields: [{ name: 'id' }] }], uses: [] } })).toBe(false)
     })
 

@@ -646,6 +646,34 @@ describe('what makes a page work', () => {
     })
   })
 
+  it('tells a page that changes a model from one that only reads it, when both leave the same handler a job', () => {
+    const file = 'amplify/data/handler.ts'
+    const from = `fn:${file}::handler:0`
+    const pageOf = (name: string, action: string): GraphNode[] => [
+      codeNode(`app/${name}/page.tsx`, 'Page', [uses('shows', 'Panel', `components/${name}.tsx`)]),
+      codeNode(`components/${name}.tsx`, 'Panel'),
+      codeNode(`components/${name}.tsx`, 'run', [{ ...uses('starts', 'handler', file), text: action }], {
+        exported: false,
+        parent: `fn:components/${name}.tsx::Panel:0`
+      })
+    ]
+    const plain = flowGraph(['/shop', '/stock'])
+    const graph: Graph = {
+      ...plain,
+      nodes: [...plain.nodes, ...pageOf('shop', 'order'), ...pageOf('stock', 'saveOrder'), codeNode(file, 'handler')],
+      data: {
+        ...SHOP_DATA,
+        uses: [
+          { from, model: 'Order', kind: 'reads', line: 5, actions: ['order'] },
+          { from, model: 'Order', kind: 'changes', line: 6, actions: ['saveOrder'] }
+        ]
+      }
+    }
+    const board = boardOf(graph, `model:${JSON.stringify([SHOP, 'Order'])}`)
+    expect(board.areas.map(({ label }) => label)).toEqual(['Changed by · 1', 'Only read by · 1', 'Related models · 1'])
+    expect(cardsOf(board).slice(1, 3)).toEqual(['Data | /stock · Background | 1 function', 'Data | /shop · Background | 1 function'])
+  })
+
   it('shows on the map of a model who changes it, who only reads it, and what belongs to it', () => {
     const graph = { ...graphWith(shopCode()), data: SHOP_DATA }
     const board = boardOf(graph, `model:${JSON.stringify([SHOP, 'Order'])}`)
