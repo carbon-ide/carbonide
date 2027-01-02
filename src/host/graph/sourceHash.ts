@@ -1,22 +1,13 @@
 import { createHash } from 'node:crypto'
 import * as ts from 'typescript'
-import { groupInputHash } from '../briefs/format'
 import { isCode } from './discover'
 import { overloadNameKey, parseFile } from './parse'
 import { listBriefSymbols } from './symbols'
-import { groupMembers, type Graph } from '../../shared/graph'
 
 /** Longest text that is hashed in the background. A file is hashed in one go, and a few MB would block for seconds. */
 export const HASH_TEXT_LIMIT = 1024 * 1024
 /** How long background hashing runs before other host work gets a turn. A single large file can take longer. */
 export const HASH_TURN_MS = 10
-
-/** A file whose text is longer than `HASH_TEXT_LIMIT` is left out, together with its symbols. */
-export type SourceHashes = {
-  files: Record<string, string>
-  symbols: Record<string, string>
-  groups: Record<string, string>
-}
 
 export function sourceHash(path: string, source: string): string
 export function sourceHash(path: string, source: string, symbol: string): string | null
@@ -29,7 +20,7 @@ export function sourceHash(path: string, source: string, symbol?: string): strin
   return tokens ? digest(tokens) : null
 }
 
-export { groupInputHash as groupSourceHash }
+export { groupInputHash as groupSourceHash } from '../briefs/format'
 
 export type SourceFileHashes = {
   file: string | null
@@ -64,87 +55,6 @@ export function hashSourceFile(path: string, source: string): SourceFileHashes {
   // TypeScript keeps the syntax errors of a parsed file here, but leaves them out of its types.
   const parsed = index.sourceFile as { parseDiagnostics?: readonly unknown[] } | null
   return { file, symbols, broken: (parsed?.parseDiagnostics?.length ?? 0) > 0 }
-}
-
-export type SourceHasher = {
-  /** Hashes one more file. Returns false when no file is left. */
-  hashNext: () => boolean
-  /** Hashes the files that are left and returns every hash. */
-  hashes: () => SourceHashes
-}
-
-/** Hashes the text that one load read, and lets go of each file's text once it is hashed. */
-export function createSourceHasher(
-  graph: Graph,
-  texts: ReadonlyArray<readonly [string, string]>
-): SourceHasher {
-  const files: Record<string, string> = {}
-  const symbols: Record<string, string> = {}
-  // Files are taken from the end, so the first path comes last.
-  const pending = texts
-    .filter(([, source]) => source.length <= HASH_TEXT_LIMIT)
-    .sort(([left], [right]) => (left < right ? 1 : left > right ? -1 : 0))
-  let nodesByFile: Map<string, Graph['nodes']> | null = null
-  let result: SourceHashes | null = null
-
-  function hashNext(): boolean {
-    const next = pending.pop()
-    if (!next) {
-      return false
-    }
-    const [path, source] = next
-    nodesByFile ??= symbolNodesByFile(graph)
-    const indexes = new Map<string, FileIndex>()
-    const hash = hashOrSkip(() => digest(fileTokens(path, source, indexes)))
-    if (hash) {
-      files[path] = hash
-    }
-    for (const node of nodesByFile.get(path) ?? []) {
-      const symbol = node.symbol
-      if (!symbol) {
-        continue
-      }
-      const symbolHash = hashOrSkip(() => {
-        const tokens = symbolTokens(path, source, symbol, indexes)
-        return tokens ? digest(tokens) : null
-      })
-      if (symbolHash) {
-        symbols[node.id] = symbolHash
-      }
-    }
-    return true
-  }
-
-  function hashes(): SourceHashes {
-    if (result) {
-      return result
-    }
-    let more = true
-    while (more) {
-      more = hashNext()
-    }
-    const groups: Record<string, string> = {}
-    for (const [id, members] of groupMembers(graph)) {
-      groups[id] = groupInputHash(members)
-    }
-    result = { files, symbols, groups }
-    return result
-  }
-
-  return { hashNext, hashes }
-}
-
-function symbolNodesByFile(graph: Graph): Map<string, Graph['nodes']> {
-  const nodesByFile = new Map<string, Graph['nodes']>()
-  for (const node of graph.nodes) {
-    if (!node.file || !node.symbol) {
-      continue
-    }
-    const listed = nodesByFile.get(node.file) ?? []
-    listed.push(node)
-    nodesByFile.set(node.file, listed)
-  }
-  return nodesByFile
 }
 
 function fileTokens(path: string, source: string, indexes: Map<string, FileIndex>): string[] {

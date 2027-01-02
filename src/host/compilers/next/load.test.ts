@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { relativeInventoryPath } from '../../graph/discover'
-import { HASH_TEXT_LIMIT, sourceHash } from '../../graph/sourceHash'
+import { HASH_TEXT_LIMIT } from '../../graph/sourceHash'
 import { loadProject } from './load'
 import { structuralNodes } from './routes'
 
@@ -190,8 +190,6 @@ describe('loadProject', () => {
         return
       }
       expect(loaded.unreadable).toContain('lib/greet.ts')
-      expect(loaded.hashes?.().files['lib/greet.ts']).toBeUndefined()
-      expect(loaded.hashes?.().files['app/page.tsx']).toEqual(expect.any(String))
       expect(loaded.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
       expect(loaded.graph.nodes.some((node) => node.label === 'greet')).toBe(false)
     } finally {
@@ -548,7 +546,7 @@ describe('loadProject', () => {
     ).toBe(false)
   })
 
-  it('adds doc and symbol on nodes and keeps source hashes in the load result', async () => {
+  it('adds doc and symbol on nodes', async () => {
     const loaded = await loadProject(join(fixturesDir, 'mini-next'))
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
@@ -558,97 +556,9 @@ describe('loadProject', () => {
     expect(greet?.symbol).toBe('greet')
     expect(greet?.doc).toBeNull()
     expect(loaded.graph.nodes.find((node) => node.id === 'file:lib/greet.ts')?.symbol).toBeNull()
-    expect(loaded.hashes).toBeDefined()
-    expect(loaded.hashes?.().files['lib/greet.ts']).toEqual(expect.any(String))
-    expect(loaded.hashes?.().symbols['fn:lib/greet.ts::greet:0']).toEqual(expect.any(String))
-    expect(loaded.hashes?.().groups['feat:shared:lib']).toEqual(expect.any(String))
-    expect(JSON.stringify(loaded.graph).includes('sourceHash')).toBe(false)
-    expect(JSON.stringify(loaded.graph).includes(loaded.hashes?.().files['lib/greet.ts'] ?? 'missing')).toBe(
-      false
-    )
   })
 
-  it('changes a group hash when a member joins or leaves, and not when a member is edited', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'carbonide-group-hash-'))
-    mkdirSync(join(root, 'app'))
-    mkdirSync(join(root, 'lib'))
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
-    writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
-    writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 1 }\n')
-    writeFileSync(
-      join(root, 'app/page.tsx'),
-      'import { greet } from "../lib/greet"\nexport default function Page() { greet(); return null }\n'
-    )
-
-    const first = await loadProject(root)
-    expect(first.ok).toBe(true)
-    if (!first.ok) {
-      return
-    }
-    expect(first.hashes).toBeDefined()
-    if (!first.hashes) {
-      return
-    }
-    const group = first.hashes().groups['feat:shared:lib']
-    const fileHash = first.hashes().files['lib/greet.ts']
-
-    writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 2 }\n')
-    const edited = await loadProject(root)
-    expect(edited.ok).toBe(true)
-    if (!edited.ok) {
-      return
-    }
-    expect(edited.hashes).toBeDefined()
-    if (!edited.hashes) {
-      return
-    }
-    expect(edited.hashes().groups['feat:shared:lib']).toBe(group)
-    expect(edited.hashes().groups['cap:shared']).toBe(first.hashes().groups['cap:shared'])
-    expect(edited.hashes().files['lib/greet.ts']).not.toBe(fileHash)
-
-    writeFileSync(join(root, 'lib/wave.ts'), 'export function wave() { return 1 }\n')
-    writeFileSync(
-      join(root, 'app/page.tsx'),
-      [
-        'import { greet } from "../lib/greet"',
-        'import { wave } from "../lib/wave"',
-        'export default function Page() { greet(); wave(); return null }'
-      ].join('\n')
-    )
-    const added = await loadProject(root)
-    expect(added.ok).toBe(true)
-    if (!added.ok) {
-      return
-    }
-    expect(added.hashes).toBeDefined()
-    if (!added.hashes) {
-      return
-    }
-    expect(added.hashes().groups['feat:shared:lib']).not.toBe(group)
-    expect(added.hashes().groups['cap:shared']).not.toBe(first.hashes().groups['cap:shared'])
-  })
-
-  it('skips a file that cannot be hashed and still hashes the others', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'carbonide-deep-hash-'))
-    mkdirSync(join(root, 'app'))
-    mkdirSync(join(root, 'lib'))
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
-    writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
-    writeFileSync(
-      join(root, 'lib/deep.ts'),
-      `export function greet() { return 1 }\nexport const deep = ${Array(20000).fill('1').join(' + ')}\n`
-    )
-    const loaded = await loadProject(root)
-    expect(loaded.ok).toBe(true)
-    if (!loaded.ok) {
-      return
-    }
-    expect(loaded.hashes?.().files['lib/deep.ts']).toBeUndefined()
-    expect(loaded.hashes?.().files['app/page.tsx']).toEqual(expect.any(String))
-    expect(loaded.hashes?.().symbols['fn:lib/deep.ts::greet:0']).toEqual(expect.any(String))
-  })
-
-  it('keeps an oversized stylesheet in the graph without a doc or a hash', async () => {
+  it('keeps an oversized stylesheet in the graph without a doc', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-large-css-'))
     mkdirSync(join(root, 'app'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
@@ -667,12 +577,10 @@ describe('loadProject', () => {
       loaded.graph.nodes.find((node) => node.id === id)?.doc
     expect(doc('style:app/small.css')).toBe('Small sheet.')
     expect(doc('style:app/large.css')).toBeNull()
-    expect(loaded.hashes?.().files['app/small.css']).toEqual(expect.any(String))
-    expect(loaded.hashes?.().files['app/large.css']).toBeUndefined()
     expect(loaded.unreadable).toEqual([])
   })
 
-  it('keeps an oversized code file in the graph with its symbols, but does not hash it', async () => {
+  it('keeps an oversized code file in the graph with its symbols', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-large-code-'))
     mkdirSync(join(root, 'app'))
     mkdirSync(join(root, 'lib'))
@@ -687,11 +595,7 @@ describe('loadProject', () => {
     if (!loaded.ok) {
       return
     }
-    const symbol = 'fn:lib/bundle.js::greet:0'
-    expect(loaded.graph.nodes.some((node) => node.id === symbol)).toBe(true)
-    const hashes = loaded.hashes?.()
-    expect(Object.keys(hashes?.files ?? {})).toEqual(['app/page.tsx'])
-    expect(hashes?.symbols[symbol]).toBeUndefined()
+    expect(loaded.graph.nodes.some((node) => node.id === 'fn:lib/bundle.js::greet:0')).toBe(true)
   })
 
   it('does not read binary files while collecting brief facts', async () => {
@@ -706,7 +610,7 @@ describe('loadProject', () => {
     if (!loaded.ok) {
       return
     }
-    expect(loaded.hashes?.().files['public/demo.mp4']).toBeUndefined()
+    expect(loaded.files?.get('public/demo.mp4')).toBe('listed')
     expect(loaded.unreadable).toEqual([])
   })
 
@@ -756,14 +660,6 @@ describe('loadProject', () => {
     expect(facts('class:lib/button.ts:Button:0')).toEqual(['Button', 'Draws buttons.'])
     expect(facts('fn:lib/button.ts:Button:render:0')).toEqual(['Button.render', 'Draws one.'])
     expect(facts('fn:lib/button.ts::greet:1')).toEqual(['greet#2', 'Greets again.'])
-    const button = readFileSync(join(root, 'lib/button.ts'), 'utf8')
-    expect(loaded.hashes?.().symbols['fn:lib/button.ts:Button:render:0']).toBe(
-      sourceHash('lib/button.ts', button, 'Button.render')
-    )
-    expect(loaded.hashes?.().symbols['fn:lib/button.ts::greet:1']).toBe(
-      sourceHash('lib/button.ts', button, 'greet#2')
-    )
-    expect(loaded.hashes?.().files['package.json']).toBeUndefined()
   })
 })
 
