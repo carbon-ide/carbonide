@@ -172,7 +172,7 @@ describe('the Cursor meter', () => {
     const sdk = meter.wrap({ createAgent: async () => agent, resumeAgent: async () => agent })
     await (await (await sdk.createAgent({})).send('Hi')).wait()
     await (await (await sdk.resumeAgent('a', {})).send('Hi')).wait()
-    expect(meter.take()).toMatchObject({ tokens: { input: 8, cacheWrite: 2, cacheRead: 4, output: 6 }, models: ['auto'] })
+    expect(meter.take()).toMatchObject({ tokens: { input: 2, cacheWrite: 2, cacheRead: 4, output: 6 }, models: ['auto'] })
     await (await (await sdk.createAgent({})).send('Hi')).wait()
     expect(meter.take()).toMatchObject({ tokens: null, costUsd: null })
   })

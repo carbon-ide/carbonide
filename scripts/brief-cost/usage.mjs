@@ -320,7 +320,8 @@ export function createCursorMeter() {
           ? ended.reduce(
               (sum, { usage }) =>
                 addTokens(sum, {
-                  input: usage.inputTokens,
+                  // Cursor counts the whole prompt as input, with what it read from and wrote to the cache.
+                  input: usage.inputTokens - usage.cacheReadTokens - usage.cacheWriteTokens,
                   cacheWrite: usage.cacheWriteTokens,
                   cacheRead: usage.cacheReadTokens,
                   output: usage.outputTokens
