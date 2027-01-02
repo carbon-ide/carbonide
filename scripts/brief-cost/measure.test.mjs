@@ -50,12 +50,14 @@ function draftFor(prompt) {
  */
 function fakeClaude({ turnEnds = () => null, writesNothing = () => false } = {}) {
   const prompts = []
+  const servers = []
   const answers = []
   const sessions = new Map()
   async function* turn(prompt, options) {
     const { value } = await prompt[Symbol.asyncIterator]().next()
     const text = value.message.content.map?.((block) => block.text).join('') ?? value.message.content
     prompts.push(text)
+    servers.push(Object.keys(options.mcpServers ?? {}))
     const sessionId = options.resume ?? `session-${prompts.length}`
     const turns = (sessions.get(sessionId) ?? 0) + 1
     sessions.set(sessionId, turns)
@@ -88,6 +90,7 @@ function fakeClaude({ turnEnds = () => null, writesNothing = () => false } = {})
         close: () => undefined,
         interrupt: async () => undefined,
         initializationResult: async () => ({ models: [], commands: [], agents: [] }),
+        setMcpServers: async () => ({ added: [], removed: [], errors: {} }),
         setPermissionMode: async (mode) => ({ mode })
       })
   }
@@ -102,7 +105,7 @@ function fakeClaude({ turnEnds = () => null, writesNothing = () => false } = {})
         suggestionWaitMs: 0
       }
     })
-  return { prompts, answers, make }
+  return { prompts, servers, answers, make }
 }
 
 const start = (root, file, make, more = {}) =>
@@ -131,6 +134,8 @@ describe('measuring a first fill', () => {
     expect(claude.prompts.every((prompt) => prompt.includes('.carbon/skills/initialize/SKILL.md'))).toBe(true)
     expect(claude.answers).toEqual(Array.from({ length: turns }, () => ['deny', 'allow']).flat())
     expect(run.requests[0].denied).toEqual(['Bash: npm install'])
+    // The app offers its own tools with each message.
+    expect(claude.servers).toEqual(Array.from({ length: turns }, () => ['carbonide']))
     // The project itself stays as it was.
     expect(existsSync(join(root, '.carbon/skills'))).toBe(false)
 
