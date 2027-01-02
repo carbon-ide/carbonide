@@ -522,6 +522,14 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.sent().some((message) => message.method?.startsWith('account/login'))).toBe(false)
   })
 
+  it('says if the login is a plan, or a key that is billed by the token', async () => {
+    for (const [account, plan] of [['', true], ['key', false]] as const) {
+      const descriptor = (await setup({ FAKE_CODEX_ACCOUNT: account }).host.list()).find((entry) => entry.provider === 'codex')
+      expect(isAdapterDescriptor(descriptor)).toBe(true)
+      expect(descriptor?.login).toEqual({ provider: 'codex', state: 'ready', hint: null, plan })
+    }
+  })
+
   it('says how to install Codex when the command is missing', async () => {
     const codex = setup({}, { command: 'carbonide-no-such-codex' })
     const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')

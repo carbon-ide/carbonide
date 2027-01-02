@@ -360,7 +360,8 @@ export function createCodexAdapter(
         login: {
           provider: 'codex',
           state: login.ready ? 'ready' : 'missing',
-          hint: login.ready ? null : VENDOR_LOGIN_HINTS.codex
+          hint: login.ready ? null : VENDOR_LOGIN_HINTS.codex,
+          ...(login.ready ? { plan: login.chatgpt } : {})
         }
       }
     } catch (error) {
