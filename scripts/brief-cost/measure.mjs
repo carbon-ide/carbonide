@@ -24,28 +24,70 @@ export function plannedCases(projects, agents) {
   )
 }
 
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM']
+/** How long a stopped run gets to save what it used. */
+const SAVE_MS = 3000
+
 /**
  * Does the runs that the results do not have yet. `projects` is a list of `{ name, folder, source }`. Returns why it
- * stopped early, or null.
+ * stopped early, or null. A signal such as Ctrl+C stops the agent and removes the copy first. A second one is not caught.
  */
-export async function measure(app, { projects, agents, runs, budgetUsd, model, permissionMode = 'supervised', file, countOnly = false, log = () => undefined, make = createAgent, home }) {
+export async function measure(app, { signals = process, ...options }) {
+  const stop = { signal: null, entry: null }
+  const stopped = new Promise((_, reject) => {
+    stop.catch = (signal) => {
+      stop.signal ??= signal
+      reject(new Error(`Stopped by ${signal}.`))
+    }
+  })
+  // It can come when nothing waits for it.
+  stopped.catch(() => undefined)
+  STOP_SIGNALS.forEach((signal) => signals.once(signal, stop.catch))
+  try {
+    return await measureAll(app, options, stop, stopped)
+  } catch (error) {
+    if (!stop.signal) {
+      throw error
+    }
+    if (stop.entry && stop.entry.status !== 'complete') {
+      Object.assign(stop.entry, { status: 'stopped', reason: error.message, endedAt: new Date().toISOString() })
+      stop.save()
+    }
+    return error.message
+  } finally {
+    STOP_SIGNALS.forEach((signal) => signals.off(signal, stop.catch))
+  }
+}
+
+async function measureAll(app, { projects, agents, runs, budgetUsd, model, permissionMode = 'supervised', file, countOnly = false, log = () => undefined, make = createAgent, home }, stop, stopped) {
   const results = readResults(file)
   const save = () => saveResults(file, results)
+  stop.save = save
 
   async function withCopy(project, provider, work) {
     const folder = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-brief-cost-')))
-    let opened = null
-    try {
+    let opening = null
+    const run = async () => {
       const root = join(folder, project.name)
       mkdirSync(root)
       const source = copyProject(project.folder, root)
       const agent = provider ? make(provider, app, { folder }) : null
       const open = { root, runsDir: join(folder, 'runs'), closed: folder, adapters: agent ? [agent.adapter] : [], home }
-      opened = await openProject(app, open)
+      opening = openProject(app, open)
+      const opened = await opening
       await opened.addSkills()
       return await work(opened, source, agent)
+    }
+    const running = run()
+    try {
+      return await Promise.race([running, stopped])
     } finally {
+      const opened = await opening?.catch(() => null)
       await opened?.stop()
+      if (stop.signal) {
+        // The end of the agent ends the run, and that saves what the last request used.
+        await Promise.race([running.catch(() => undefined), new Promise((resolve) => setTimeout(resolve, SAVE_MS))])
+      }
       rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   }
@@ -79,10 +121,15 @@ export async function measure(app, { projects, agents, runs, budgetUsd, model, p
           save()
           return null
         }
+        if (stop.signal) {
+          // No agent may start any more.
+          return stopped
+        }
         delete results.skipped[provider]
         log(`${project.name} with ${provider}, run ${results.runs.filter(isOwn).length + 1}:`)
         const entry = { ...planned, startedAt: new Date().toISOString() }
         results.runs.push(entry)
+        stop.entry = entry
         return fillBriefs(opened, { meter, provider, model, permissionMode, record: entry, save, log })
       })
       if (!record) {

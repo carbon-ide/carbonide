@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -47,14 +48,14 @@ function draftFor(prompt) {
 
 /**
  * A Claude that writes the briefs with the real script, and that goes on counting in a resumed session. Each turn costs
- * a dollar. `turnEnds` can end a turn in another way.
+ * a dollar. `turnEnds` can end a turn in another way, and `waits` can keep it open until Claude is closed.
  */
-function fakeClaude({ turnEnds = () => null, writesNothing = () => false } = {}) {
+function fakeClaude({ turnEnds = () => null, writesNothing = () => false, waits = () => null } = {}) {
   const prompts = []
   const servers = []
   const answers = []
   const sessions = new Map()
-  async function* turn(prompt, options) {
+  async function* turn(prompt, options, closed) {
     const { value } = await prompt[Symbol.asyncIterator]().next()
     const text = value.message.content.map?.((block) => block.text).join('') ?? value.message.content
     prompts.push(text)
@@ -81,19 +82,24 @@ function fakeClaude({ turnEnds = () => null, writesNothing = () => false } = {})
     }
     const modelUsage = { 'claude-fake': { inputTokens: turns, outputTokens: 5 * turns, cacheCreationInputTokens: 1000 * turns, cacheReadInputTokens: 500 * turns * (turns - 1), contextWindow: 200_000 } }
     yield* otherEnd ? otherEnd(base) : []
+    if (await waits(prompts.length, closed)) {
+      return
+    }
     yield { ...base, type: 'result', subtype: 'success', is_error: Boolean(otherEnd), result: otherEnd ? 'Usage limit reached' : 'Done', total_cost_usd: turns, modelUsage }
   }
   const sdk = {
     BUILTIN_TOOL_NAMES: [],
     resolveSettings: async () => ({ effective: {} }),
-    query: ({ prompt, options }) =>
-      Object.assign(turn(prompt, options), {
-        close: () => undefined,
+    query: ({ prompt, options }) => {
+      const closing = new AbortController()
+      return Object.assign(turn(prompt, options, closing.signal), {
+        close: () => closing.abort(),
         interrupt: async () => undefined,
         initializationResult: async () => ({ models: [], commands: [], agents: [] }),
         setMcpServers: async () => ({ added: [], removed: [], errors: {} }),
         setPermissionMode: async (mode) => ({ mode })
       })
+    }
   }
   const make = (loggedIn) => (provider, given, options) =>
     createAgent(provider, given, {
@@ -159,6 +165,32 @@ describe('measuring a first fill', () => {
     expect(runs).toHaveLength(1)
     expect(runs[0]).toMatchObject({ status: 'usage-limit', costUsd: 2 })
     expect(claude.prompts).toHaveLength(2)
+  }, 120_000)
+
+  it('ends the agent and removes the copy when it is stopped with Ctrl+C', async () => {
+    const root = makeBigProject()
+    const file = join(tempFolder(), 'results.json')
+    const signals = new EventEmitter()
+    // The second turn goes on until it is ended.
+    let isEnded = false
+    const claude = fakeClaude({
+      turnEnds: (count) => (count === 2 ? () => (signals.emit('SIGINT', 'SIGINT'), []) : null),
+      waits: (count, signal) => count === 2 && new Promise((resolve) => signal.addEventListener('abort', () => resolve((isEnded = true))))
+    })
+    let copy = null
+    const make = (provider, given, options) => {
+      copy = options.folder
+      return claude.make(true)(provider, given, options)
+    }
+    expect(await start(root, file, make, { runs: 2, signals })).toBe('Stopped by SIGINT.')
+    expect(isEnded).toBe(true)
+    expect(existsSync(copy)).toBe(false)
+    const { runs } = readResults(file)
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({ status: 'stopped', reason: 'Stopped by SIGINT.' })
+    expect(runs[0].requests[0]).toMatchObject({ costUsd: 1 })
+    expect(claude.prompts).toHaveLength(2)
+    expect(signals.listenerCount('SIGINT') + signals.listenerCount('SIGTERM')).toBe(0)
   }, 120_000)
 
   it('asks once more when an agent wrote nothing, and stops when that does not help', async () => {

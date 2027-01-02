@@ -79,6 +79,12 @@ await build({
 const app = await import(pathToFileURL(join(outDir, 'app.mjs')).href)
 
 const file = resolve(values.out)
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+  process.once(signal, () => {
+    process.exitCode = code
+    console.log('\nStopping the agent. Press Ctrl+C again to end at once, which can leave it behind.')
+  })
+}
 const stopped = await measure(app, {
   projects,
   agents,

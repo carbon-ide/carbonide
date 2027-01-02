@@ -131,7 +131,7 @@ This starts real agents and uses the plans that are signed in. It never signs in
 
 4. The script prints the tables. It saves after each request to `docs/brief-cost.json`, or to the file of `--out`. Complete runs in that file with the same `--model` and `--mode` are not done again, so use a new file to measure from the start. The projects here were `small=fixtures/bike-depot` and a clone of `shadcn-ui/taxonomy` at the commit above. `--source <name>=<url>` sets where a project is from in the report.
 
-No new run starts once the Claude runs in the file cost $60 (`--budget`), or after a usage limit. A run that has started is finished.
+No new run starts once the Claude runs in the file cost $60 (`--budget`), or after a usage limit. A run that has started is finished. Ctrl+C stops the agent, removes the copy of the project and keeps what was measured.
 
 Each run works like a user: a copy without `.carbon/briefs` and `.carbon/skills`, the brief skills of the app added, the requests of **Ask agent** for the whole map, one chat until nothing is missing, and then **Accept**. In the place of the user, `scripts/brief-cost/permit.mjs` allows reading in the project and the temporary folder, drafts in the temporary folder and the brief script, and denies the rest. The results list what was denied.
 
