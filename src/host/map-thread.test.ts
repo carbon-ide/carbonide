@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -364,7 +364,8 @@ describe('the thread of the app', () => {
   })
 
   it('passes on why a map could not be saved', async () => {
-    const root = makeDepot()
+    // Maps are saved under the real path, and the temporary folder of macOS is behind a link.
+    const root = realpathSync(makeDepot())
     const folder = join(mkdtempSync(join(tmpdir(), 'carbonide-thread-maps-')), 'maps')
     writeFileSync(folder, 'a file is in the way')
     const onUnsaved = vi.fn()
