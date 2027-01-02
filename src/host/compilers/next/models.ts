@@ -1,6 +1,6 @@
 import * as ts from 'typescript'
 import type { ActionCall, DataModel, GraphNode, ModelField, ModelUse, ModelUseKind, ProjectData } from '../../../shared/graph'
-import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, visit, type CodeNode, type SourceCode } from './sourceCode'
+import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, plain, visit, type CodeNode, type SourceCode } from './sourceCode'
 
 /**
  * The models of AWS Amplify, and the functions that read or change them. A function can use the client of Amplify, or a
@@ -12,7 +12,6 @@ type Input = {
   sources: ReadonlyMap<string, string>
   nodes: readonly GraphNode[]
   code: SourceCode
-  resolveFile: (from: string, spec: string) => string | null
 }
 
 /** A table is a model, or what the caller of a function hands over as its parameter. */
@@ -25,12 +24,6 @@ const CLIENT_CHANGES = new Set(['create', 'update', 'delete'])
 const RELATIONS = new Set(['belongsTo', 'hasMany', 'hasOne'])
 /** A value can be a name for another name. Longer chains than this are not followed. */
 const MAX_DEPTH = 6
-
-function plain(node: ts.Expression): ts.Expression {
-  return ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node)
-    ? plain(node.expression)
-    : node
-}
 
 /** The calls of a chain such as `a.string().required()`, the first one first. */
 function chainOf(node: ts.Expression): ts.CallExpression[] {
@@ -323,48 +316,9 @@ function readCalls({ sources, nodes, code }: Input): ActionCall[] {
   return found.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : a.to < b.to ? -1 : 1))
 }
 
-function readUses({ sources, nodes, code, resolveFile }: Input, models: ReadonlySet<string>): ModelUse[] {
-  const { sourceOf, around } = code
+function readUses({ sources, nodes, code }: Input, models: ReadonlySet<string>): ModelUse[] {
+  const { sourceOf, around, lookUp } = code
   const byId = new Map(nodes.map((node) => [node.id, node]))
-
-  type Found = { value: ts.Expression } | { body: ts.Node } | { owner: ts.SignatureDeclaration; parameter: number }
-  /** What a name stands for at a place in the code. The closest one counts, and a `let` can be anything. */
-  const lookUp = (name: string, from: ts.Node, depth = 0): Found | null => {
-    for (let at: ts.Node | undefined = from.parent; at; at = at.parent) {
-      if (ts.isFunctionLike(at)) {
-        const parameter = at.parameters.findIndex((own) => nameOf(own.name) === name)
-        if (parameter >= 0) {
-          return { owner: at, parameter }
-        }
-        if (at.parameters.some((own) => !ts.isIdentifier(own.name) && hasName(own.name, name))) {
-          return null
-        }
-      }
-      if (!ts.isBlock(at) && !ts.isSourceFile(at)) {
-        continue
-      }
-      for (const statement of at.statements) {
-        if (ts.isFunctionDeclaration(statement) && statement.name?.text === name) {
-          return statement.body ? { body: statement.body } : null
-        }
-        for (const own of ts.isVariableStatement(statement) ? statement.declarationList.declarations : []) {
-          if (hasName(own.name, name)) {
-            const isConst = (ts.getCombinedNodeFlags(own) & ts.NodeFlags.Const) !== 0
-            return isConst && ts.isIdentifier(own.name) && own.initializer ? { value: own.initializer } : null
-          }
-        }
-        const names = ts.isImportDeclaration(statement) ? statement.importClause?.namedBindings : undefined
-        const imported = names && ts.isNamedImports(names) ? names.elements.find((own) => own.name.text === name) : undefined
-        if (imported && depth < MAX_DEPTH) {
-          const spec = (statement as ts.ImportDeclaration).moduleSpecifier as ts.StringLiteral
-          const file = resolveFile(at.getSourceFile().fileName, spec.text)
-          const end = file !== null && sources.has(file) ? sourceOf(file).endOfFileToken : null
-          return end && lookUp((imported.propertyName ?? imported.name).text, end, depth + 1)
-        }
-      }
-    }
-    return null
-  }
 
   const settings = readSettings()
   const settingsIn = (node: ts.Node): Table[] => {
@@ -581,10 +535,4 @@ function readUses({ sources, nodes, code, resolveFile }: Input, models: Readonly
     }
     return found
   }
-}
-
-function hasName(binding: ts.BindingName, name: string): boolean {
-  return ts.isIdentifier(binding)
-    ? binding.text === name
-    : binding.elements.some((element) => ts.isBindingElement(element) && hasName(element.name, name))
 }

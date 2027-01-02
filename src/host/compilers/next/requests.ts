@@ -3,7 +3,7 @@ import * as ts from 'typescript'
 import type { GraphNode, ModelUse, NodeUse } from '../../../shared/graph'
 import { actionsAt, isOtherSubject } from './models'
 import type { Structural } from './routes'
-import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, visit, type CodeNode, type SourceCode } from './sourceCode'
+import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, plain, visit, type CodeNode, type SourceCode } from './sourceCode'
 
 /**
  * The ways from one function to another one that runs somewhere else. A `fetch` names the address of a route handler. With
@@ -40,58 +40,41 @@ const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 /** More ways to write one address than this are not followed. */
 const MAX_ADDRESSES = 8
 
-/** The only value of a name that never changes. With two of the same name it is not clear which one counts. */
-function constants(source: ts.SourceFile): Map<string, ts.Expression | null> {
-  const found = new Map<string, ts.Expression | null>()
-  visit(source, (node) => {
-    if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
-      found.set(node.name.text, null)
-    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      const isConst = ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const) !== 0
-      found.set(node.name.text, isConst && node.initializer && !found.has(node.name.text) ? node.initializer : null)
-    } else if (
-      // A name from a pattern or from another file has a value that is not here.
-      (ts.isBindingElement(node) || ts.isImportSpecifier(node) || ts.isImportClause(node) || ts.isNamespaceImport(node)) &&
-      node.name &&
-      ts.isIdentifier(node.name)
-    ) {
-      found.set(node.name.text, null)
-    }
-  })
-  return found
+type LookUp = SourceCode['lookUp']
+
+/** The value of a name where it is used. Null when it can have several, or when it is not in the code. */
+function valueOf(node: ts.Expression, lookUp: LookUp, depth: number): ts.Expression | null {
+  const found = ts.isIdentifier(node) && depth < 3 ? lookUp(node.text, node) : null
+  return found && 'value' in found ? found.value : null
 }
 
-function textsOf(node: ts.Expression, names: ReadonlyMap<string, ts.Expression | null>, depth = 0): TextPart[][] {
-  if (ts.isStringLiteralLike(node)) {
-    return [[node.text]]
+function textsOf(node: ts.Expression, lookUp: LookUp, depth = 0): TextPart[][] {
+  const own = plain(node)
+  if (ts.isStringLiteralLike(own)) {
+    return [[own.text]]
   }
-  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
-    return textsOf(node.expression, names, depth)
-  }
-  if (ts.isConditionalExpression(node)) {
-    return [...textsOf(node.whenTrue, names, depth), ...textsOf(node.whenFalse, names, depth)]
+  if (ts.isConditionalExpression(own)) {
+    return [...textsOf(own.whenTrue, lookUp, depth), ...textsOf(own.whenFalse, lookUp, depth)]
   }
   const join = (left: TextPart[][], right: TextPart[][]): TextPart[][] =>
     left.length * right.length > MAX_ADDRESSES ? [[null]] : left.flatMap((a) => right.map((b) => [...a, ...b]))
-  if (ts.isTemplateExpression(node)) {
-    return node.templateSpans.reduce(
-      (texts, { expression, literal }) => join(join(texts, textsOf(expression, names, depth)), [[literal.text]]),
-      [[node.head.text]] as TextPart[][]
+  if (ts.isTemplateExpression(own)) {
+    return own.templateSpans.reduce(
+      (texts, { expression, literal }) => join(join(texts, textsOf(expression, lookUp, depth)), [[literal.text]]),
+      [[own.head.text]] as TextPart[][]
     )
   }
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    return join(textsOf(node.left, names, depth), textsOf(node.right, names, depth))
+  if (ts.isBinaryExpression(own) && own.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return join(textsOf(own.left, lookUp, depth), textsOf(own.right, lookUp, depth))
   }
-  const value = ts.isIdentifier(node) && depth < 3 ? names.get(node.text) : undefined
-  return value ? textsOf(value, names, depth + 1) : [[null]]
+  const value = valueOf(own, lookUp, depth)
+  return value ? textsOf(value, lookUp, depth + 1) : [[null]]
 }
 
-function objectOf(node: ts.Expression, names: ReadonlyMap<string, ts.Expression | null>, depth = 0): ts.ObjectLiteralExpression | null {
-  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) {
-    return objectOf(node.expression, names, depth)
-  }
-  const value = ts.isIdentifier(node) && depth < 3 ? names.get(node.text) : undefined
-  return ts.isObjectLiteralExpression(node) ? node : value ? objectOf(value, names, depth + 1) : null
+function objectOf(node: ts.Expression, lookUp: LookUp, depth = 0): ts.ObjectLiteralExpression | null {
+  const own = plain(node)
+  const value = valueOf(own, lookUp, depth)
+  return ts.isObjectLiteralExpression(own) ? own : value && objectOf(value, lookUp, depth + 1)
 }
 
 /** `POST` for `axios.post(…)`. */
@@ -102,7 +85,7 @@ function axiosMethod({ expression }: ts.CallExpression): string | null {
 }
 
 /** The methods that a request can have. Without one it is a `GET`, but only when all of its options are clear. */
-function methodsOf(call: ts.CallExpression, names: ReadonlyMap<string, ts.Expression | null>, text: string): string[] {
+function methodsOf(call: ts.CallExpression, lookUp: LookUp, text: string): string[] {
   const name = calledName(call.expression) ?? ''
   const others = call.arguments.slice(1)
   const verb = axiosMethod(call)
@@ -116,9 +99,9 @@ function methodsOf(call: ts.CallExpression, names: ReadonlyMap<string, ts.Expres
   if (others.length === 0) {
     return ['GET']
   }
-  const at = others.findIndex((own) => objectOf(own, names) !== null)
+  const at = others.findIndex((own) => objectOf(own, lookUp) !== null)
   const given = others[at]
-  const options = given && objectOf(given, names)
+  const options = given && objectOf(given, lookUp)
   // The code can still set the method of an object that has a name.
   if (!options || (ts.isIdentifier(given) && text.includes(`${given.text}.method`))) {
     return []
@@ -132,7 +115,7 @@ function methodsOf(call: ts.CallExpression, names: ReadonlyMap<string, ts.Expres
     return at === 0 ? ['GET'] : []
   }
   return ts.isPropertyAssignment(method)
-    ? textsOf(method.initializer, names).flatMap((parts) => (parts.length === 1 && parts[0] ? [parts[0].toUpperCase()] : []))
+    ? textsOf(method.initializer, lookUp).flatMap((parts) => (parts.length === 1 && parts[0] ? [parts[0].toUpperCase()] : []))
     : []
 }
 
@@ -200,7 +183,7 @@ function entryOf(resource: ts.SourceFile, name: string): string | null {
 
 export function readRemoteUses({ structural, files, sources, nodes, code, resolveFile, modelUses }: Input): RemoteUses {
   const known = new Set(files)
-  const { sourceOf, around, topLevel } = code
+  const { sourceOf, around, topLevel, lookUp } = code
 
   const uses = new Map<string, RemoteUse>()
   const unclear = new Map<string, Set<string>>()
@@ -231,7 +214,6 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       continue
     }
     const source = sourceOf(file)
-    const names = constants(source)
     visit(source, (node) => {
       if (!ts.isCallExpression(node) || !(FETCHES.test(calledName(node.expression) ?? '') || axiosMethod(node))) {
         return
@@ -240,8 +222,8 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       if (!address) {
         return
       }
-      const methods = methodsOf(node, names, text)
-      for (const parts of textsOf(address, names)) {
+      const methods = methodsOf(node, lookUp, text)
+      for (const parts of textsOf(address, lookUp)) {
         const endpoint = endpointOf(parts, endpoints)
         if (endpoint && PAGES_API.test(endpoint.file)) {
           // One function takes every method there, so it is the right one also when the method is not clear.

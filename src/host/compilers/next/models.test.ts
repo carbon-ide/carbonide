@@ -66,6 +66,21 @@ describe('the models of AWS Amplify', () => {
     expect(usesIn("async function save(ride) { const name = needed('RIDE_TABLE'); await putItem(name, ride) }")).toEqual(['save changes Ride'])
   })
 
+  it('are found through a constant directly in a case, which wins over one further out', () => {
+    expect(
+      usesIn(
+        "const name = needed('RIDE_TABLE')",
+        'async function load(kind, id) {',
+        '  switch (kind) {',
+        "    case 'bike':",
+        "      const name = needed('BIKE_TABLE')",
+        '      return getItem(name, id)',
+        '  }',
+        '}'
+      )
+    ).toEqual(['load reads Bike'])
+  })
+
   it('are found through a helper of a helper that gets a whole request', () => {
     expect(usesIn('async function list() { const input = { TableName: table.rides }; return queryAll({ ...input, Limit: 5 }) }')).toEqual([
       'list reads Ride'

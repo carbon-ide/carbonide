@@ -383,9 +383,9 @@ function* assembleFrom(
     yield
   }
   const sourceTexts = new Map(sources)
-  const sourceCode = createSourceCode(sourceTexts, graph.nodes)
   const resolveFile = (from: string, spec: string): string | null => resolveImport(from, spec, aliases, known)
-  const data = readData({ sources: sourceTexts, nodes: graph.nodes, code: sourceCode, resolveFile })
+  const sourceCode = createSourceCode(sourceTexts, graph.nodes, resolveFile)
+  const data = readData({ sources: sourceTexts, nodes: graph.nodes, code: sourceCode })
   yield
   const remote = readRemoteUses({
     structural,

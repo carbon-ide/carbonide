@@ -116,6 +116,20 @@ describe('requests to endpoints', () => {
     expect(waysOf(graphOf({ ...API, 'lib/call.ts': lines.reverse() }))).toEqual([])
   })
 
+  it('looks a name up where it is used', () => {
+    const lines = [
+      "export function listBikes() { const url = '/api/bikes'; return fetch(url) }",
+      "export function addBike() { const url = '/api/bikes'; const options = { method: 'POST' }; return fetch(url, options) }",
+      'export function request(url, options) { return fetch(url, options) }',
+      'export function all(urls) { for (const url of urls) fetch(url) }',
+      "const url = '/api/bikes/new'"
+    ]
+    expect(waysOf(graphOf({ ...API, 'lib/call.ts': lines }))).toEqual([
+      'addBike requests POST /api/bikes -> app/api/bikes/route.ts POST',
+      'listBikes requests GET /api/bikes -> app/api/bikes/route.ts GET'
+    ])
+  })
+
   it('links nothing that is not clear', () => {
     expect(
       calling(
