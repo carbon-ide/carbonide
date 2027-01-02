@@ -278,8 +278,10 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run build` | Compile main, host, preload, and renderer to `out/` |
 | `npm run build:skills` | Rebuild the agents' brief script in `.carbon/skills` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
-| `npm test` | Run unit tests. `large.test.ts` reads a made-up project with 300 pages and fails when that gets slow |
+| `npm test` | Run unit tests. `large.test.ts` reads a made-up project with 300 pages and fails when that gets slow. `huge-project.test.mjs` counts the work in a small version of [the speed test](#speed-goals) |
 | `npm run perf -- <folder> [file]` | Open a project in the background process, without a window, and print how long each step takes, the longest wait for an answer and the memory, also for a second open with the saved map and after a change of one file. The file is changed in a copy. `--made-up` instead of a folder makes a large project for it. `--compare` opens the project with and without [the thread](#the-thread) instead |
+| `npm run perf -- --huge` | Make a project with 10,000 files, measure it and compare it with [the speed goals](#speed-goals) |
+| `npm run perf:project -- <new folder>` | Only make the project with 10,000 files, for example to open it in the app |
 | `npm run agents:list` | Write `src/host/agent-packages.json`, the versions and hashes that the app may download. Run it after an update of a vendor SDK, or with `-- --codex <version>` for another Codex. It asks the npm registry |
 | `npm run check:agents` | Start the built app without vendor packages in reach, add each agent from its real source, and check that it starts. Downloads several hundred MB. Run `npm run build` first |
 | `npm run preview` | Launch the production build |
@@ -386,6 +388,27 @@ The map is loaded in a worker thread of the background process. The chat, agents
 - **When the thread fails.** It can run out of memory or hit an error. The agents and the last map stay, the terminal says why, and the next change starts a new thread. A thread that has to stop and is silent for 20 seconds is ended too.
 
 `src/host/map-work.ts` is the work itself, `src/host/map-thread.ts` runs it in the thread, and `src/host/map-client.ts` is the side of the background process. `npm run perf -- --made-up --compare` opens a large project with and without the thread and prints the times and the longest wait of both.
+
+### Speed goals
+
+With a project of 10,000 files:
+
+| Step | Goal |
+| --- | --- |
+| Open the project again when nothing changed | Under 2 seconds |
+| Update the map after one file is saved | Within 1 second |
+| First open | No goal yet. It is only measured |
+
+`npm run perf -- --huge` measures all of them in one or two minutes. It makes the project in a temporary folder and removes it at the end. Close other programs first, because they make the times longer.
+
+- **The project.** It has pages with nested layouts, shared components and helpers, links behind functions of other files, a `middleware`, and some very large files. It is the same each time. The test puts it in a git repository, because Carbonide asks git which folders are ignored on each open and each update. Do not make it easier to reach a goal.
+- **What is measured.** The background process with its thread and the watcher, from the start of the open or the save of the file until the map is ready for the window. Drawing in the window is not in it. Each start of the app is a new process.
+- **What it prints.** The computer, and for each open and each update the time of every step, when the map was saved, and the memory. One changed file is used by one page, and the other by nearly all pages. The first change after a start takes longer, because it also loads what was remembered. At the end come the size of the saved map and the goals. A goal is met only when the slowest time is under it.
+- **One question to the saved map.** It also times what one function affects, up to 10 steps away, with SQLite.
+
+Gene's MacBook decides whether a goal is met. Always write down the computer with the times. The full test does not run in CI. `npm test` has a small version that counts the files that are parsed and the pages whose links are followed again, because times differ between computers.
+
+`scripts/huge-project.mjs` makes the project, `scripts/perf-huge.mjs` has the goals, and `scripts/affected.mjs` has the question.
 
 ### Memory
 
