@@ -197,6 +197,10 @@ function goesOn(own: ts.Statement | undefined, action: string): boolean {
   if (own && ts.isBlock(own)) {
     return own.statements.every((inner) => goesOn(inner, action))
   }
+  if (own && ts.isTryStatement(own)) {
+    const { tryBlock, catchClause, finallyBlock } = own
+    return goesOn(finallyBlock, action) && (goesOn(tryBlock, action) || (catchClause !== undefined && goesOn(catchClause.block, action)))
+  }
   if (!own || !ts.isIfStatement(own)) {
     return !leaves(own)
   }
