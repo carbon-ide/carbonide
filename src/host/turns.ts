@@ -6,6 +6,9 @@ const TURN_MS = 20
 
 export class StoppedError extends Error {}
 
+/** Lets the heartbeat, a click or an agent go first. */
+export const nextTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
 /** Does all of the work at once. */
 export function atOnce<T>(steps: Steps<T>): T {
   for (;;) {
@@ -31,6 +34,6 @@ export async function inTurns<T>(steps: Steps<T>, signal?: AbortSignal): Promise
         return step.value
       }
     } while (performance.now() < turnEnd)
-    await new Promise((resolve) => setImmediate(resolve))
+    await nextTurn()
   }
 }

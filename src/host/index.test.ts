@@ -3,13 +3,13 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HOST_MESSAGE } from '../shared/ipc'
-import type { MapStoreOptions } from './map-store'
+import type { MapThreadOptions } from './map-client'
 
 const runtime = vi.hoisted(() => ({ stop: vi.fn(), attachPort: vi.fn() }))
-const createMapStore = vi.hoisted(() => vi.fn<(options: MapStoreOptions) => void>())
+const createMapThread = vi.hoisted(() => vi.fn<(options: MapThreadOptions) => void>())
 const writeSync = vi.hoisted(() => vi.fn())
 vi.mock('./runtime', () => ({ createHostRuntime: () => runtime }))
-vi.mock('./map-store', () => ({ createMapStore }))
+vi.mock('./map-client', () => ({ createMapThread }))
 vi.mock('node:fs', async (importActual) => ({ ...(await importActual<typeof import('node:fs')>()), writeSync }))
 
 describe('host entry', () => {
@@ -22,7 +22,7 @@ describe('host entry', () => {
   it('uses the private runs folder from the environment', () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'index.ts'), 'utf8')
     expect(source).toContain('process.env.CARBONIDE_AGENT_RUNS_DIR')
-    expect(source).toContain('createHostRuntime({ ...(runsDir ? { runsDir } : {}), log, maps })')
+    expect(source).toContain('createHostRuntime({ ...(runsDir ? { runsDir } : {}), log, mapWork })')
   })
 
   it('stops the runtime on a shutdown message, and exits only after that', async () => {
@@ -64,15 +64,19 @@ describe('host entry', () => {
   })
 
   it('says once that a map could not be saved, without the control characters of a folder name', async () => {
+    vi.stubEnv('CARBONIDE_MAP_THREAD', '/map-thread.js')
     vi.stubEnv('CARBONIDE_MAPS_DIR', '/maps')
     vi.stubEnv('CARBONIDE_MAPS_VERSION', '1')
     vi.resetModules()
     await import('./index')
-    const { onError } = createMapStore.mock.lastCall![0]
-    onError?.('/work/shop\u001b[2J\n[map] old', 'The disk\ris full')
-    onError?.('/work/shop\u001b[2J\n[map] old', 'The disk\ris full')
+    const { path, maps, onUnsaved, onFailure } = createMapThread.mock.lastCall![0]
+    expect({ path, maps }).toEqual({ path: '/map-thread.js', maps: { folder: '/maps', version: '1' } })
+    onUnsaved?.('/work/shop\u001b[2J\n[map] old', 'The disk\ris full')
+    onUnsaved?.('/work/shop\u001b[2J\n[map] old', 'The disk\ris full')
+    onFailure?.('The thread that reads the code ran out of memory.')
     expect(writeSync.mock.calls.map(([, text]) => text)).toEqual([
-      '[map] The map of shop [2J [map] old could not be saved, so the next open parses the code again: The disk is full\n'
+      '[map] The map of shop [2J [map] old could not be saved, so the next open parses the code again: The disk is full\n',
+      '[map] The thread that reads the code ran out of memory. The next change reads the code again.\n'
     ])
   })
 })

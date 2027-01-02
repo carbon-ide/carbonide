@@ -270,6 +270,30 @@ function isAlong(a: Box, b: Box): boolean {
     : b.height > 0 && Math.abs(a.x - b.x) < 1 && a.y < b.y + b.height && b.y < a.y + a.height
 }
 
+const ROW_HEIGHT = 100
+
+/** Boxes by their height on the map, so a count is not compared with all of a large map. */
+function inRows<One extends Box>(boxes: One[]): { add: (box: One) => void; near: (box: Box) => One[] } {
+  const rows = new Map<number, One[]>()
+  const rowsOf = ({ y, height }: Box): number[] => {
+    const first = Math.floor(y / ROW_HEIGHT)
+    return Array.from({ length: Math.floor((y + height) / ROW_HEIGHT) - first + 1 }, (_, index) => first + index)
+  }
+  const add = (box: One): void => {
+    for (const row of rowsOf(box)) {
+      const known = rows.get(row)
+      if (known) {
+        known.push(box)
+      } else {
+        rows.set(row, [box])
+      }
+    }
+  }
+  boxes.forEach(add)
+  /** One that is in two rows can be there twice. */
+  return { add, near: (box) => rowsOf(box).flatMap((row) => rows.get(row) ?? []) }
+}
+
 /** A line that crosses under a count is a smaller problem than one that shares the way, however many there are. */
 const SHARED = 1_000_000
 /** A count on the first part of a line leaves some of the line free on both sides. */
@@ -280,10 +304,10 @@ const START_ROOM = 16
  * the corner that the line shares with the fewest others. No card and no other count covers it.
  */
 export function countShifts(links: Array<LinkCards & { route: Route; count: number }>, cards: Card[]): CountPlace[] {
-  const taken: Box[] = cards.map(({ position, size }) => ({ ...position, ...size }))
+  const taken = inRows<Box>(cards.map(({ position, size }) => ({ ...position, ...size })))
   const lines = links.map((link) => linkPath(linkEnds(link), link.route))
   const own = lines.map(({ points }, index) => segmentsOf(points, index))
-  const segments = own.flat()
+  const segments = inRows(own.flat())
   return links.map(({ count }, index) => {
     const line = lines[index]!
     const width = String(count).length * COUNT_CHAR + COUNT_PADDING
@@ -293,13 +317,13 @@ export function countShifts(links: Array<LinkCards & { route: Route; count: numb
     }
     const isFree = (place: CountPlace): boolean => {
       const box = boxAt(place)
-      return !taken.some((other) => overlap(other, box))
+      return !taken.near(box).some((other) => overlap(other, box))
     }
     /** How many lines are under a count, and on its better side share the way with its own line. */
     const costOf = (part: CountPart): number => {
       const box = boxAt({ part, countShift: 0 })
       const { x, y } = line.parts[part]
-      const others = segments.filter((segment) => segment.line !== index && overlap(segment, box))
+      const others = segments.near(box).filter((segment) => segment.line !== index && overlap(segment, box))
       // The line leaves the middle of the count on two sides.
       const sides: Box[] = [
         { ...box, width: x - box.x },
@@ -324,7 +348,7 @@ export function countShifts(links: Array<LinkCards & { route: Route; count: numb
     const parts = (middle.cost === 0 ? [middle, ...rest] : [...rest, middle]).sort((a, b) => a.cost - b.cost)
     const { part } = parts.find((one) => one.cost < SHARED && isFree({ part: one.part, countShift: 0 })) ?? parts[0]!
     const place = { part, countShift: freeShift((countShift) => isFree({ part, countShift })) }
-    taken.push(boxAt(place))
+    taken.add(boxAt(place))
     return place
   })
 }

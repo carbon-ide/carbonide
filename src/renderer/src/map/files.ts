@@ -63,7 +63,16 @@ function add(links: Map<string, string[]>, from: string, to: string): void {
   }
 }
 
+const filesOfGraph = new WeakMap<Graph, ProjectFiles>()
+
+/** Worked out once for each map, because several parts of the window need it. A new map is a new object. */
 export function projectFiles(graph: Graph): ProjectFiles {
+  const known = filesOfGraph.get(graph) ?? readFiles(graph)
+  filesOfGraph.set(graph, known)
+  return known
+}
+
+function readFiles(graph: Graph): ProjectFiles {
   const nodes = new Map<string, GraphNode[]>()
   const symbols = new Map<string, GraphNode[]>()
   const fileOf = new Map<string, string>()

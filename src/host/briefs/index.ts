@@ -10,6 +10,7 @@ import {
   hashSourceFile,
   type SourceFileHashes
 } from '../graph/sourceHash'
+import { inTurns, nextTurn, type Steps } from '../turns'
 import {
   BRIEFS_DIR,
   CARBON_DIR,
@@ -303,6 +304,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     const ignored = gitDir !== null && (await gitIgnoresBriefs(root))
     const graph = indexGraph(shown.graph, shown.unreadable)
+    await nextTurn()
     const files = [...graph.files.keys()]
     const targets: BriefTarget[] = [
       ...files.map((path) => ({ kind: 'file' as const, path })),
@@ -374,7 +376,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return
     }
 
-    const { briefs, places, codes } = readStatuses(shown.graph, stored, graph, readSource, old, leftOut)
+    const { briefs, places, codes } = await inTurns(readStatuses(shown.graph, stored, graph, readSource, old, leftOut))
+    await nextTurn()
+    if (closed) {
+      return
+    }
     for (const [path, problem] of stored.problems) {
       notices.push(`${path ? `${BRIEFS_DIR}/${path}` : BRIEFS_DIR} ${problem}. It was left alone.`)
     }
@@ -508,20 +514,24 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return { committed, unknown }
   }
 
-  /** The brief of each node and group, the place it comes from, and the hash of the code it was judged with. */
-  function readStatuses(
+  /**
+   * The brief of each node and group, the place it comes from, and the hash of the code it was judged with. It pauses after
+   * each node, because a large project has more than ten thousand.
+   */
+  function* readStatuses(
     graph: Graph,
     stored: StoredBriefs,
     index: GraphIndex,
     readSource: ReadSource,
     old: OldVersions,
     leftOut: ReadonlySet<string>
-  ): { briefs: Record<string, NodeBrief>; places: Map<string, MarkPlace>; codes: Map<string, string> } {
+  ): Steps<{ briefs: Record<string, NodeBrief>; places: Map<string, MarkPlace>; codes: Map<string, string> }> {
     const briefs: Array<[string, NodeBrief]> = []
     const places = new Map<string, MarkPlace>()
     const codes = new Map<string, string>()
     const members = groupMembers(graph)
     for (const node of graph.nodes) {
+      yield
       const path = node.file
       // A function without a symbol name has no brief. Without this it would get the brief of its file.
       if (!path || (isSymbol(node.kind) && node.symbol === null)) {
@@ -560,6 +570,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       })
     }
     for (const [id, inputHash] of index.groups) {
+      yield
       const target: BriefTarget = { kind: 'group', id }
       const brief = getBrief(storedDoc(stored, target), null)
       if (brief) {
@@ -579,6 +590,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         version: inputHash
       })
     }
+    yield
     briefs.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     return { briefs: Object.fromEntries(briefs), places, codes }
   }

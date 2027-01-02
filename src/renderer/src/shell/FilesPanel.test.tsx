@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { ChatApi, ChatCatalog } from '../../../shared/chat'
 import { MAX_CATALOG_FILES } from '../../../shared/chat'
-import type { CarbonideApi } from '../../../shared/ipc'
+import type { CarbonideApi, GraphSnapshot } from '../../../shared/ipc'
 import { FilesPanel } from './FilesPanel'
 import type { ChangedFile } from './fileTree'
 
@@ -29,11 +29,10 @@ async function setup(first: Partial<ChatCatalog>, changes: Record<string, Change
         changed = listener
         return () => undefined
       }
-    },
-    graph: { onUpdated: () => () => undefined }
+    }
   } as unknown as CarbonideApi
-  const panel = (made: Record<string, ChangedFile[]>) => (
-    <FilesPanel api={api} root={ROOT} changes={new Map(Object.entries(made))} visible onOpen={onOpen} />
+  const panel = (made: Record<string, ChangedFile[]>, map: GraphSnapshot | null = null) => (
+    <FilesPanel api={api} root={ROOT} map={map} changes={new Map(Object.entries(made))} visible onOpen={onOpen} />
   )
   const { rerender } = render(panel(changes))
   await act(async () => undefined)
@@ -41,6 +40,12 @@ async function setup(first: Partial<ChatCatalog>, changes: Record<string, Change
     onOpen,
     user: userEvent.setup(),
     setChanges: (next: Record<string, ChangedFile[]>) => act(async () => rerender(panel(next))),
+    /** The window gets a new map, and the host answers this from now on. */
+    newMap: (next: Partial<ChatCatalog>) =>
+      act(async () => {
+        catalog = next
+        rerender(panel(changes, { root: ROOT } as GraphSnapshot))
+      }),
     /** Something in the project changes, and the host answers this from now on. */
     change: (next: Partial<ChatCatalog>) =>
       act(async () => {
@@ -279,6 +284,12 @@ it('keeps the files of a folder that cannot be read any more, and names the fold
   await change({ files })
   expect(rows()).toEqual(['data', 'lib'])
   expect(screen.queryByText(/Could not be read/)).not.toBeInTheDocument()
+})
+
+it('reads the files again when a new map arrives', async () => {
+  const { newMap } = await setup({ files: ['a.ts'] })
+  await newMap({ files: ['a.ts', 'b.ts'] })
+  expect(rows()).toEqual(['a.ts', 'b.ts'])
 })
 
 it('keeps the whole list when the project folder cannot be read', async () => {
