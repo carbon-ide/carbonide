@@ -10,16 +10,16 @@ const UNITS = { B: 1 / 1024 ** 2, K: 1 / 1024, M: 1, G: 1024, T: 1024 ** 2 }
 
 const output = (program, args) => execFileSync(program, args, { encoding: 'utf8', maxBuffer: 64 * 1024 ** 2 })
 
-/** `1:02.50`, or `1:02:03` and `1-02:03:04` of other systems, in seconds. */
+/** `1:02.50`, which is `1:02,50` in some languages, or `1:02:03` and `1-02:03:04` of other systems, in seconds. */
 function secondsOf(time) {
-  const [clock, days = '0'] = time.split('-').reverse()
+  const [clock, days = '0'] = time.replace(',', '.').split('-').reverse()
   return clock.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) + Number(days) * 86_400
 }
 
 /** The output of `ps -axo pid=,ppid=,time=,command=`. */
 export function parseProcesses(text) {
   return text.split('\n').flatMap((line) => {
-    const [, pid, parent, time, command] = /^\s*(\d+)\s+(\d+)\s+([\d:.-]+)\s+(.*)$/.exec(line) ?? []
+    const [, pid, parent, time, command] = /^\s*(\d+)\s+(\d+)\s+([\d:.,-]+)\s+(.*)$/.exec(line) ?? []
     return pid ? [{ pid: Number(pid), parent: Number(parent), cpu: secondsOf(time), command }] : []
   })
 }

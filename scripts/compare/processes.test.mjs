@@ -20,6 +20,10 @@ it('finds all processes of an app, also those that left it', () => {
   expect(isRunning('/Applications/Zed.app', all)).toBe(false)
 })
 
+it('reads the time with a decimal comma, as macOS writes it in some languages', () => {
+  expect(parseProcesses('  500   400   0:03,25 /a/b --one')).toEqual([{ pid: 500, parent: 400, cpu: 3.25, command: '/a/b --one' }])
+})
+
 it('reads the memory in each unit', () => {
   const text = 'Processes: 3 total\nPhysMem: 15G used\n\nPID    MEM\n500    1G+\n501*   512M\n502    2048K-\n503    0B\n'
   expect([...parseMemory(text)]).toEqual([
