@@ -67,8 +67,8 @@ export type MapStoreOptions = {
   delayMs?: number
 }
 
-/** Raise it when the tables change. */
-const TABLES_VERSION = 2
+/** Raise it when the tables or the facts change. */
+const TABLES_VERSION = 3
 const SAVE_DELAY_MS = 1000
 /** How long a save runs before other work of the host gets a turn. */
 const SAVE_TURN_MS = 10
@@ -390,7 +390,10 @@ function* writeSteps(
     edges: graph.edges.length,
     unreadable,
     linkGaps: graph.linkGaps,
-    pageFlow: graph.pageFlow
+    pageFlow: graph.pageFlow,
+    pageFunctions: graph.pageFunctions,
+    data: graph.data,
+    processNames: graph.processNames
   }
   const factRows = Object.entries(facts).flatMap(([name, value]) => (value === undefined ? [] : [[name, JSON.stringify(value)]]))
   yield* replaceRows(db, 'facts', yield* readTable(db, 'facts'), factRows)
@@ -662,7 +665,10 @@ function readMap(db: DatabaseSync, version: string): SavedMap | null {
       parent: parent === null ? null : textOut(parent)
     })),
     ...(facts.has('linkGaps') ? { linkGaps: facts.get('linkGaps') } : {}),
-    ...(facts.has('pageFlow') ? { pageFlow: facts.get('pageFlow') } : {})
+    ...(facts.has('pageFlow') ? { pageFlow: facts.get('pageFlow') } : {}),
+    ...(facts.has('pageFunctions') ? { pageFunctions: facts.get('pageFunctions') } : {}),
+    ...(facts.has('data') ? { data: facts.get('data') } : {}),
+    ...(facts.has('processNames') ? { processNames: facts.get('processNames') } : {})
   }
   const unreadable = facts.get('unreadable')
   const isWhole =

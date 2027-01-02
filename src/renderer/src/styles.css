@@ -4701,24 +4701,121 @@ body,
   display: none;
 }
 
-.page-card__head {
-  height: 32px;
+/* The heights and the sizes of the letters are also in cardText.ts, which breaks the lines. */
+.flow-card__head {
+  height: auto;
+  padding: 7px 11px;
 }
 
-.page-card__body {
-  padding: 5px 11px 0;
+.flow-card__head .map-card__name {
+  line-height: 17px;
 }
 
-/* Each line keeps its place, so an empty brief does not move the names of the other files. */
-.page-card__line {
-  height: 16px;
+.flow-card__body {
+  padding: 5px 11px 6px;
+}
+
+.flow-card__text {
   margin: 0;
-  overflow: hidden;
   color: var(--color-text-muted);
   font-size: 11px;
   line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre;
+}
+
+/* A card that shows its code and a card of what the project saves each have their own head. */
+.flow-card--code .flow-card__head {
+  background: var(--color-raised-background);
+}
+
+.flow-card--model {
+  border-color: var(--color-string);
+}
+
+.flow-card__icon {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.flow-card--model .flow-card__icon {
+  color: var(--color-string);
+}
+
+.flow-card__rows {
+  margin: 0;
+  padding: 0;
+  font-size: 11px;
+  line-height: 16px;
+  list-style: none;
+}
+
+.flow-card__rows li {
+  display: flex;
+  justify-content: space-between;
+  height: 16px;
+  white-space: pre;
+}
+
+.flow-card__type {
+  color: var(--color-text-muted);
+}
+
+.flow-card__code {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--color-border);
+  cursor: default;
+}
+
+.flow-card__lines {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 11px;
+  overflow: auto;
+  cursor: text;
+  user-select: text;
+}
+
+.flow-card__lines:focus-visible {
+  outline: 2px solid var(--color-function);
+  outline-offset: -2px;
+}
+
+.flow-card__line {
+  display: flex;
+  gap: 2ch;
+  height: 16px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: pre;
+}
+
+.flow-card__line code {
+  font: inherit;
+}
+
+.flow-card__number {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  text-align: right;
+  user-select: none;
+}
+
+.flow-card__failed {
+  flex: 1;
+  padding: 6px 11px;
+}
+
+/* On the right, because the small map covers the bottom left. */
+.flow-card__actions {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  align-items: center;
+  height: 30px;
+  padding: 0 4px;
 }
 
 .page-card--way,
@@ -4743,14 +4840,20 @@ body,
   opacity: 1;
 }
 
-.page-card--selected .page-card__line:last-child {
-  padding-right: 46px;
+.flow-card.page-card--selected {
+  overflow: visible;
 }
 
+/* Its button reaches over the next card. The map sets the order on the element itself. */
+.graph-canvas .react-flow__node:has(> .page-card--selected) {
+  z-index: 1 !important;
+}
+
+/* Below the card, so that it covers none of its words. */
 .page-card__open {
   position: absolute;
-  right: 6px;
-  bottom: 5px;
+  top: calc(100% + 5px);
+  right: 0;
   height: 20px;
   padding: 0 8px;
   border: 1px solid var(--color-border);
@@ -4838,6 +4941,15 @@ body,
 
 .flow-link--dim {
   opacity: 0.5;
+}
+
+/* Inside a page the cards stand close together, so the rest steps back further. */
+.graph-canvas__flow--inside .page-card--dim:not(:hover, :focus-within) {
+  opacity: 0.3;
+}
+
+.graph-canvas__flow--inside .flow-link--dim {
+  opacity: 0.2;
 }
 
 /* Above every line, so none runs through the words. */

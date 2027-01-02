@@ -139,8 +139,9 @@ function WholeFlow({
       <section>
         <h3>How to read it</h3>
         <p>
-          Further right means more clicks. Each band is a feature. Dashed lines send you on by themselves. Select a page to
-          see how you get there, and its links to other features.
+          A page stands right of the one above it in its address. Without such a page, further right means more clicks. Each
+          band is a feature. Dashed lines send you on by themselves. Select a page to see how you get there, and its links to
+          other features. Click it again to see the processes that make it work.
         </p>
       </section>
       <section>

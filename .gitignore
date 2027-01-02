@@ -46,3 +46,4 @@ src/renderer/src/fonts/switzer/*.woff2
 src/renderer/src/fonts/switzer/*.tmp
 src/renderer/src/fonts/supreme/*.woff2
 src/renderer/src/fonts/supreme/*.tmp
+.vercel

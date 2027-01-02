@@ -121,6 +121,12 @@ export function selectPage(graph: Graph, map: PageMap, id: string): Selection | 
   const way = new Set([id, ...path])
   const wayLines = new Set<string>()
   const lines = new Map(map.links.filter(({ from, to }) => from === id || to === id).map((line) => [line.id, line]))
+  /** A page of a menu can stand right of another page. Then the map has no line from the menu to it yet. */
+  const addMenuLine = (menu: string, to: string): void => {
+    const line = menuLineId(menu, to)
+    lines.set(line, { id: line, from: barId(menu), to, label: '', automatic: false })
+  }
+  menus.filter((menu) => menu.pages.includes(id)).forEach((menu) => addMenuLine(menu.id, id))
   /** The link of the last step. The others to the page are the other ways in. */
   let last: Opens | undefined
   path.slice(1).forEach((toId, index) => {
@@ -144,6 +150,7 @@ export function selectPage(graph: Graph, map: PageMap, id: string): Selection | 
     if (menu) {
       way.add(barId(menu.id))
       wayLines.add(menuLineId(menu.id, toId))
+      addMenuLine(menu.id, toId)
       steps.push(edge ? pageLink(edge, null) : plainStep(null, to, menu.name, false))
       return
     }

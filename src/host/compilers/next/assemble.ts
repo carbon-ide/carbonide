@@ -2,17 +2,22 @@ import type { Graph, GraphEdge, GraphNode, NodeKind, NodeUse } from '../../../sh
 import { isAsset, isCode, isStyle } from '../../graph/discover'
 import { detachFromSource } from '../../graph/detach'
 import { fileHeaderDoc } from '../../graph/docs'
-import { createLinker } from '../../graph/links'
+import { createLinker, type NameEntry } from '../../graph/links'
 import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
 import type { ParsedUse } from '../../graph/uses'
+import { createReader } from '../../graph/values'
 import type { LoadReport } from '../../load-log'
 import { atOnce, type Steps } from '../../turns'
 import type { LoadMemory, Remembered, RememberedOrigin } from '../memory'
 import type { FilePrints, PagePartsSource } from '../types'
+import { readNextConfig } from './config'
 import { applyNextGroups } from './groups'
+import { readData } from './models'
 import { readPageLinks } from './pageLinks'
 import { createPageParts } from './pageParts'
+import { readRemoteUses } from './requests'
+import { createSourceCode } from './sourceCode'
 import { isConfigFile, isMdx, nearestLayout, parentLayout, structuralNodes } from './routes'
 
 type PlacedFn = {
@@ -323,16 +328,23 @@ function* assembleFrom(
   yield
   const linker = createLinker(parsed, (from, spec) => fileBySpec.get(from)?.get(spec) ?? null)
   const { link } = linker
+  const idOf = (entry: NameEntry): string | null =>
+    'fn' in entry ? (idsByFile.get(entry.path)?.[entry.fn] ?? null) : `class:${entry.path}:${entry.class}:0`
   const useOf = (file: string, { kind, text, line, target }: ParsedUse): NodeUse => {
     const found = link(file, target)
-    let to: string | null = null
-    if (found && 'fn' in found) {
-      to = idsByFile.get(found.path)?.[found.fn] ?? null
-    } else if (found && kind === 'shows') {
-      // A class can be shown as a component, but it cannot be called.
-      to = `class:${found.path}:${found.class}:0`
-    }
-    return { kind, text, line, to }
+    // A class can be shown as a component, but it cannot be called.
+    return { kind, text, line, to: found && ('fn' in found || kind === 'shows') ? idOf(found) : null }
+  }
+
+  const pageFunctions = structural.flatMap(({ id, kind, file }): Array<[string, string]> => {
+    // Two files can claim one address, and only the first one has a node.
+    const shown = kind === 'route' && nodes.get(id)?.file === file ? linker.exportOf(file, 'default') : null
+    const own = shown && 'entry' in shown && shown.entry?.path !== file ? shown.entry : null
+    const to = own && idOf(own)
+    return to ? [[id, to]] : []
+  })
+  if (pageFunctions.length > 0) {
+    graph.pageFunctions = Object.fromEntries(pageFunctions)
   }
 
   const useEdges: GraphEdge[] = []
@@ -379,16 +391,51 @@ function* assembleFrom(
     }
     yield
   }
+  const sourceTexts = new Map(sources)
+  const resolveFile = (from: string, spec: string): string | null => resolveImport(from, spec, aliases, known)
+  const sourceCode = createSourceCode(sourceTexts, graph.nodes, resolveFile)
+  const data = readData({ sources: sourceTexts, nodes: graph.nodes, code: sourceCode })
+  yield
+  const config = readNextConfig(files, createReader(sourceTexts, linker, resolveFile))
+  const remote = readRemoteUses({
+    structural,
+    basePath: config.basePath,
+    files,
+    sources: sourceTexts,
+    nodes: graph.nodes,
+    code: sourceCode,
+    linker,
+    idOf,
+    resolveFile,
+    modelUses: data.uses
+  })
+  yield
+  for (const own of [...data.uses, ...(data.calls ?? [])]) {
+    const added = remote.unclear.get(own.from)
+    if (own.actions && added) {
+      own.actions = [...new Set([...own.actions, ...added])].sort()
+    }
+  }
+  if (data.models.length > 0) {
+    graph.data = detachFromSource(data)
+  }
+  for (const { from, use } of remote.uses) {
+    const { uses } = nodes.get(from)!.code!
+    const after = uses.findIndex(({ line }) => line > use.line)
+    uses.splice(after < 0 ? uses.length : after, 0, { ...use, text: detachFromSource(use.text) })
+    useEdges.push({ kind: use.kind, from, to: use.to!, label: '' })
+  }
   useEdges.forEach(pushEdge)
   report('connect', functions.length, functions.length)
 
   const code = {
-    sources: new Map(sources),
+    sources: sourceTexts,
     linker,
-    resolveFile: (from: string, spec: string) => resolveImport(from, spec, aliases, known)
+    resolveFile
   }
-  const { edges: pageLinks, gaps, flow, held, basePath } = yield* readPageLinks({
+  const { edges: pageLinks, gaps, flow, held } = yield* readPageLinks({
     ...code,
+    config,
     structural,
     files,
     imports: resolvedImports,
@@ -403,7 +450,7 @@ function* assembleFrom(
   graph.pageFlow = flow
 
   const idByPlace = new Map(functions.map(({ id, file, fun }) => [`${file}:${fun.start}`, id]))
-  const parts = createPageParts({ ...code, structural, nodes: graph.nodes, idByPlace, held, basePath })
+  const parts = createPageParts({ ...code, structural, nodes: graph.nodes, idByPlace, held, basePath: config.basePath })
   const grouped = applyNextGroups(graph)
   report('finish', grouped.nodes.length, grouped.nodes.length)
   return { graph: grouped, parts, parsed: parsedNow }

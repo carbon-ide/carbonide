@@ -17,8 +17,11 @@ export const NODE_KINDS = [
 
 export type NodeKind = (typeof NODE_KINDS)[number]
 
-/** `shows` is a component in JSX. `passes` hands a function over without calling it, as in `action={save}`. */
-export const USE_KINDS = ['calls', 'shows', 'passes'] as const
+/**
+ * `shows` is a component in JSX. `passes` hands a function over without calling it, as in `action={save}`. `requests` asks
+ * code that runs somewhere else and waits for its answer, and `starts` leaves it a job, such as a message in a queue.
+ */
+export const USE_KINDS = ['calls', 'shows', 'passes', 'requests', 'starts'] as const
 
 export type UseKind = (typeof USE_KINDS)[number]
 
@@ -258,7 +261,52 @@ export type Graph = {
   linkGaps?: LinkGaps
   /** Missing in older data too. */
   pageFlow?: PageFlow
+  /**
+   * The component of each page whose file only passes one on, as in `export { default } from './ShopPage'`. Both are ids.
+   * Missing when every page has its own.
+   */
+  pageFunctions?: Record<string, string>
+  /** Missing when the project has no models that can be read. */
+  data?: ProjectData
+  /** What someone called the processes and steps of pages. Nothing in Carbonide writes it yet. */
+  processNames?: ProcessNames
 }
+
+export type ModelField = {
+  name: string
+  /** As the code calls it, such as `string` or `datetime[]`. */
+  type: string
+  required: boolean
+  /** The model that it leads to. Null for a plain value. */
+  to: string | null
+}
+
+/** One kind of thing that the project saves, such as a table. Its name is its id. */
+export type DataModel = { name: string; file: string; line: number; doc: string | null; fields: ModelField[] }
+
+export const MODEL_USE_KINDS = ['reads', 'changes'] as const
+
+export type ModelUseKind = (typeof MODEL_USE_KINDS)[number]
+
+/**
+ * `from` is the id of a function. `actions` is only there when the handler of a cloud function does it for these actions
+ * and no others.
+ */
+export type ModelUse = { from: string; model: string; kind: ModelUseKind; line: number; actions?: string[] }
+
+/** The handler of a cloud function calls another function for these actions and no others. Both are ids of functions. */
+export type ActionCall = { from: string; to: string; actions: string[] }
+
+/** A use that the code does not clearly show is not in it. Without `calls`, every call can be for any action. */
+export type ProjectData = { models: DataModel[]; uses: ModelUse[]; calls?: ActionCall[] }
+
+export type WrittenName = { name: string; text: string }
+
+/**
+ * By the id of a function. A process has the name of the first of its steps that is in here. The names never decide what
+ * belongs to a process.
+ */
+export type ProcessNames = { processes: Record<string, WrittenName>; steps: Record<string, WrittenName> }
 
 export type GraphSnapshot = {
   root: string
@@ -426,6 +474,10 @@ function isTexts(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string')
 }
 
+function isTextByName(value: unknown): value is Record<string, string> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && isTexts(Object.values(value))
+}
+
 function isListOf<T>(value: unknown, test: (item: T) => boolean): boolean {
   return Array.isArray(value) && value.every((item) => typeof item === 'object' && item !== null && test(item as T))
 }
@@ -461,6 +513,42 @@ function isPageFlow(value: unknown): value is PageFlow {
   )
 }
 
+function isProjectData(value: unknown): value is ProjectData {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const data = value as ProjectData
+  return (
+    isListOf<DataModel>(
+      data.models,
+      ({ name, file, line, doc, fields }) =>
+        typeof name === 'string' &&
+        typeof file === 'string' &&
+        isLine(line) &&
+        (doc === null || typeof doc === 'string') &&
+        isListOf<ModelField>(
+          fields,
+          (field) =>
+            typeof field.name === 'string' &&
+            typeof field.type === 'string' &&
+            typeof field.required === 'boolean' &&
+            (field.to === null || typeof field.to === 'string')
+        )
+    ) &&
+    isListOf<ModelUse>(
+      data.uses,
+      ({ from, model, kind, line, actions }) =>
+        typeof from === 'string' &&
+        typeof model === 'string' &&
+        (MODEL_USE_KINDS as readonly string[]).includes(kind) &&
+        isLine(line) &&
+        (actions === undefined || isTexts(actions))
+    ) &&
+    (data.calls === undefined ||
+      isListOf<ActionCall>(data.calls, ({ from, to, actions }) => typeof from === 'string' && typeof to === 'string' && isTexts(actions)))
+  )
+}
+
 export function isGraphGroup(value: unknown): value is GraphGroup {
   if (!value || typeof value !== 'object') {
     return false
@@ -488,7 +576,9 @@ export function isGraph(value: unknown): value is Graph {
     !Array.isArray(graph.groups) ||
     !graph.groups.every(isGraphGroup) ||
     (graph.linkGaps !== undefined && !isLinkGaps(graph.linkGaps)) ||
-    (graph.pageFlow !== undefined && !isPageFlow(graph.pageFlow))
+    (graph.pageFlow !== undefined && !isPageFlow(graph.pageFlow)) ||
+    (graph.pageFunctions !== undefined && !isTextByName(graph.pageFunctions)) ||
+    (graph.data !== undefined && !isProjectData(graph.data))
   ) {
     return false
   }

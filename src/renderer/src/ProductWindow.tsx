@@ -220,6 +220,7 @@ export function ProductWindow(): ReactElement {
   const layoutWritableRef = useRef(true)
   const reportedLayoutNotice = useRef<string | null>(null)
   const loadSeq = useRef(0)
+  const heartbeatRefresh = useRef(false)
   const reportedUnreadable = useRef<string | null>(null)
   const reportedBriefs = useRef<{ root: string; notices: string[] } | null>(null)
   /** The left-out skills that the console already named, with their project. */
@@ -579,6 +580,13 @@ export function ProductWindow(): ReactElement {
     },
     [chooseVersion, openFile]
   )
+  const readFile = useCallback(
+    async (path: string): Promise<string | null> => {
+      const result = await api?.workspace.read({ runId: null, path })
+      return result?.ok ? (result.file.text ?? null) : null
+    },
+    [api]
+  )
   /** Opens a place that the map names. The code there can have moved or gone since an outdated map was made. */
   const openMapLine = useCallback(
     (path: string, line: number): void => {
@@ -661,7 +669,14 @@ export function ProductWindow(): ReactElement {
     const stopHeartbeat = api.host.onHeartbeat((payload) => {
       heartbeatCount.current = payload.count
       setHeartbeat(payload)
-      void refreshProject(payload.graph)
+      // A busy host answers later than the next heartbeat, and more questions would only keep it busy.
+      if (heartbeatRefresh.current) {
+        return
+      }
+      heartbeatRefresh.current = true
+      void refreshProject(payload.graph).finally(() => {
+        heartbeatRefresh.current = false
+      })
     })
     const stopNotices = api.host.onNotice(pushLine)
     const stopChanged = api.project.onChanged((event: ProjectChangedEvent) => {
@@ -1581,6 +1596,8 @@ export function ProductWindow(): ReactElement {
               selected={selectedPage}
               onSelect={selectPage}
               onOpenFile={openFile}
+              onOpenLine={openMapLine}
+              readFile={readFile}
             />
           </div>
         ) : null}

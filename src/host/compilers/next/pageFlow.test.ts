@@ -589,6 +589,35 @@ describe('the menu of a layout', () => {
     expect(menusOf(withMenu(jsx, [`const links = <>${nav}</>`]))).toEqual(['layout:app/layout.tsx sidebar: /bikes /riders /'])
   })
 
+  it.each([
+    ['a command palette', '<CommandPalette />', ['function CommandPalette() { const router = useRouter(); return <ul><li onClick={() => router.push("/riders")}>Riders</li></ul> }']],
+    ['a button outside of the sidebar', '<Tour />', ['function Tour() { const router = useRouter(); return <button onClick={() => router.push("/riders")}>Go</button> }']],
+    ['a dialog', '<HelpDialog />', ['function HelpDialog() { return <Link href="/riders">Riders</Link> }']],
+    ['a dialog inside of the sidebar', '<aside><Dialog><Link href="/riders">Riders</Link></Dialog></aside>', ["import { Dialog } from 'some-ui'"]],
+    ['breadcrumbs', '<nav aria-label="Breadcrumb"><Link href="/riders">Riders</Link></nav>', []]
+  ])('has no links of %s, which still count as a way', (_name, jsx, top) => {
+    const graph = withMenu(`<aside><Link href="/bikes">Bikes</Link></aside>${jsx}`, ["import { useRouter } from 'next/navigation'", ...top])
+    expect(menusOf(graph)).toEqual(['layout:app/layout.tsx sidebar: /bikes'])
+    expect(distancesOf(graph)).toContain('1 / > /riders')
+  })
+
+  it.each([
+    ['a button of the sidebar', '<aside><button onClick={() => router.push("/bikes")}>Bikes</button></aside>', 'sidebar'],
+    ['a sidebar that opens in a dialog', '<Dialog><Sidebar><Link href="/bikes">Bikes</Link></Sidebar></Dialog>', 'sidebar'],
+    ['a provider of dialogs around it', '<DialogProvider><nav><Link href="/bikes">Bikes</Link></nav></DialogProvider>', 'menu in the layout']
+  ])('has the links of %s', (_name, jsx, name) => {
+    const graph = graphOf({
+      ...pages('', 'bikes'),
+      'app/layout.tsx': [
+        LINK,
+        "import { useRouter } from 'next/navigation'",
+        "import { Dialog, DialogProvider, Sidebar } from 'some-ui'",
+        `export default function Layout({ children }) { const router = useRouter(); return <body>${jsx}{children}</body> }`
+      ]
+    })
+    expect(menusOf(graph)).toEqual([`layout:app/layout.tsx ${name}: /bikes`])
+  })
+
   it('can be several, also nested, and is missing without links', () => {
     const graph = graphOf({
       ...pages('', 'bikes', 'bikes/new', 'riders'),

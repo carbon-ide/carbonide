@@ -70,6 +70,26 @@ describe('a saved map', () => {
     expect([...read!.files]).toEqual([...map.files])
   })
 
+  it('keeps the components of pages, the models and the written names', async () => {
+    const map = smallMap('a')
+    map.graph.pageFunctions = { 'route:/shop': 'fn:a.ts::save:0' }
+    map.graph.data = {
+      models: [
+        {
+          name: 'Order',
+          file: 'a.ts',
+          line: 3,
+          doc: 'What a customer wants',
+          fields: [{ name: 'customerId', type: 'id', required: true, to: 'Customer' }]
+        }
+      ],
+      uses: [{ from: 'fn:a.ts::save:0', model: 'Order', kind: 'changes', line: 9 }]
+    }
+    map.graph.processNames = { processes: { 'fn:a.ts::save:0': { name: 'Save', text: 'Saves the order' } }, steps: {} }
+    const store = await saved(newFolder(), map)
+    expect(store.read(ROOT)).toStrictEqual(map)
+  })
+
   it('keeps texts and references that no table expects', async () => {
     const map = { ...smallMap('cut \ud83d'), files: new Map([['a.ts', 'print'], ['cut \udc00.ts', 'listed']]) }
     const [node] = map.graph.nodes as [Graph['nodes'][number]]

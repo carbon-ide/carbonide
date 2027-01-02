@@ -43,6 +43,7 @@ beforeEach(() => {
   localStorage.clear()
   // Most of these are about the files.
   saveMapView(ROOT, 'files')
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
   graph = smallGraph()
   isOutdated = false
   Object.assign(SVGElement.prototype, { getBBox: () => ({ x: 0, y: 0, width: 10, height: 10 }) })
@@ -146,8 +147,11 @@ const selected = (): string | null =>
   within(screen.getByRole('tablist', { name: 'Open tabs' })).getByRole('tab', { selected: true }).textContent
 /** Not with a mouse button, because the drags of the map need a window that these events do not have. */
 const openCard = (path: string): Promise<void> => act(async () => void fireEvent.click(card(path)))
-/** One click on a page only selects it. */
-const openPage = (id: string): Promise<void> => act(async () => void fireEvent.doubleClick(card(id)))
+/** The first click selects the page, and the second one opens it. A page without parts opens its file. */
+const openPage = async (id: string): Promise<void> => {
+  await openCard(id)
+  await openCard(id)
+}
 
 it.each(['Accept', 'Discard'] as const)('runs the same %s from the map and from the review', async (name) => {
   for (const place of [onMap, inReview]) {

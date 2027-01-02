@@ -6,7 +6,7 @@ import type { NameTarget } from './uses'
  * name only leads back to itself.
  */
 type Found = Declared | { file: string } | Outside | 'unknown' | 'circle'
-type NameEntry = { path: string } & ({ fn: number } | { class: string })
+export type NameEntry ={ path: string } & ({ fn: number } | { class: string })
 /** What a file declares by the name `local`. Only functions and classes have an entry. */
 type Declared = { path: string; local: string; entry: NameEntry | null }
 /** A name that comes from a package. */
