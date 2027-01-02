@@ -60,6 +60,36 @@ describe('the models of AWS Amplify', () => {
     expect(models[1]!.fields[0]).toEqual({ name: 'bikeId', type: 'id', required: true, to: 'Bike' })
   })
 
+  it('are found where they have a constant of their own, also in another file', () => {
+    const { models, uses } = dataOf({
+      'amplify/data/resource.ts': [
+        "import { batteryModel } from './battery'",
+        "import { rideModels } from './rides'",
+        '/** Something to ride. */',
+        'const Bike = a.model({ name: a.string() })',
+        'const schema = a.schema({',
+        '  Bike,',
+        '  /** Runs empty. */',
+        '  Battery: batteryModel.authorization((allow) => [allow.owner()]),',
+        '  ...rideModels,',
+        '  Color,',
+        '  ...others',
+        '})'
+      ],
+      'amplify/data/battery.ts': ['export const batteryModel = a.model({ bikeId: a.id() })'],
+      'amplify/data/rides.ts': ['const stops = { Stop: a.model({ rideId: a.id() }) }', 'export const rideModels = {', '  ...stops,', '  Ride: a.model({ bikeId: a.id() })', '}'],
+      'amplify/worker.ts': ['export async function list() { return client.models.Ride.list() }']
+    })
+    expect(models.map(({ name, file, line, doc }) => [name, file, line, doc])).toEqual([
+      ['Battery', 'amplify/data/battery.ts', 1, 'Runs empty.'],
+      ['Bike', 'amplify/data/resource.ts', 4, 'Something to ride.'],
+      ['Ride', 'amplify/data/rides.ts', 4, null],
+      ['Stop', 'amplify/data/rides.ts', 1, null]
+    ])
+    expect(models[2]!.fields).toEqual([{ name: 'bikeId', type: 'id', required: false, to: 'Bike' }])
+    expect(uses.map(({ model }) => model)).toEqual(['Ride'])
+  })
+
   it('are read and changed through helpers, settings and lists of tables', () => {
     expect(usesIn('async function load(id) { return getItem(table.bikes, id) }')).toEqual(['load reads Bike'])
     expect(usesIn('async function save(ride) { await putItem(table.rides, ride) }')).toEqual(['save changes Ride'])

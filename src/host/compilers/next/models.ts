@@ -73,23 +73,54 @@ function fieldOf(property: ts.ObjectLiteralElementLike): ModelField[] {
 
 function readModels({ sources, code }: Input): DataModel[] {
   const models = new Map<string, DataModel>()
+  /** What a name stands for, also in another file. Everything else is itself. */
+  const valueOf = (node: ts.Expression, depth = 0): ts.Expression => {
+    const own = plain(node)
+    const found = ts.isIdentifier(own) && depth < MAX_DEPTH ? code.lookUp(own.text, own) : null
+    return found && 'value' in found ? valueOf(found.value, depth + 1) : own
+  }
+  /** The `a.model(…)` of a value, which can have a name and more calls behind it. */
+  const modelIn = (node: ts.Expression, depth = 0): ts.CallExpression | null => {
+    const own = valueOf(node)
+    const model = chainOf(own).find((call) => calledName(call.expression) === 'model')
+    let root = own
+    while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) {
+      root = plain(root.expression)
+    }
+    return model ?? (root !== own && ts.isIdentifier(root) && depth < MAX_DEPTH ? modelIn(valueOf(root), depth + 1) : null)
+  }
+  const addModels = (node: ts.Expression, depth = 0): void => {
+    const schema = valueOf(node)
+    for (const property of ts.isObjectLiteralExpression(schema) ? schema.properties : []) {
+      if (ts.isSpreadAssignment(property)) {
+        if (depth < MAX_DEPTH) {
+          addModels(property.expression, depth + 1)
+        }
+        continue
+      }
+      const name = property.name && nameOf(property.name)
+      const value = ts.isPropertyAssignment(property) ? property.initializer : ts.isShorthandPropertyAssignment(property) ? property.name : null
+      const model = value && modelIn(value)
+      const fields = model?.arguments[0]
+      if (!name || !fields || !ts.isObjectLiteralExpression(fields) || models.has(name)) {
+        continue
+      }
+      // A model with a constant of its own stands there.
+      let at: ts.Node = model
+      while (!ts.isStatement(at) && !ts.isObjectLiteralElementLike(at)) {
+        at = at.parent
+      }
+      const doc = docOf(property) ?? docOf(at)
+      models.set(name, { name, file: at.getSourceFile().fileName, line: lineOf(at), doc, fields: fields.properties.flatMap(fieldOf) })
+    }
+  }
   for (const file of [...sources.keys()].sort()) {
     if (!/\ba\s*\.schema\s*\(/.test(sources.get(file)!)) {
       continue
     }
     visit(code.sourceOf(file), (node) => {
-      if (!ts.isCallExpression(node) || node.expression.getText() !== 'a.schema' || !node.arguments[0]) {
-        return
-      }
-      const schema = plain(node.arguments[0])
-      for (const property of ts.isObjectLiteralExpression(schema) ? schema.properties : []) {
-        const name = property.name && nameOf(property.name)
-        const model =
-          ts.isPropertyAssignment(property) && chainOf(property.initializer).find((call) => calledName(call.expression) === 'model')
-        const fields = model && model.arguments[0]
-        if (name && fields && ts.isObjectLiteralExpression(fields) && !models.has(name)) {
-          models.set(name, { name, file, line: lineOf(property), doc: docOf(property), fields: fields.properties.flatMap(fieldOf) })
-        }
+      if (ts.isCallExpression(node) && node.expression.getText() === 'a.schema' && node.arguments[0]) {
+        addModels(node.arguments[0])
       }
     })
   }
