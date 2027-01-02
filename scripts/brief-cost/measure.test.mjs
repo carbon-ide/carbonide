@@ -206,6 +206,7 @@ describe('the choice of runs and the report', () => {
       agent,
       status: 'complete',
       models: [],
+      startedAt: '2027-01-01T10:00:00.000Z',
       requests: [{ costUsd }],
       ms: 60_000,
       costUsd,
@@ -223,7 +224,7 @@ describe('the choice of runs and the report', () => {
     expect(report).toContain('$2.00 ($1.00 to $3.00)')
     expect(report).toContain('$2,000 ($1,000 to $3,000)')
     expect(report).toContain('not reported')
-    expect(report).toContain('error. Broken')
+    expect(report).toContain('| $9.00 | error: Broken |')
     expect(report).toContain('All Claude runs together: $13.00')
   })
 })

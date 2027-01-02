@@ -280,6 +280,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests. `large.test.ts` reads a made-up project with 300 pages and fails when that gets slow |
 | `npm run perf -- <folder> [file]` | Open a project in the background process, without a window, and print how long each step takes, the longest wait for an answer and the memory, also for a second open with the saved map and after a change of one file. The file is changed in a copy. `--made-up` instead of a folder makes a large project for it. `--compare` opens the project with and without [the thread](#the-thread) instead |
+| `npm run brief-cost -- small=<folder>` | Fill the briefs of copies of Next.js projects with real agents, and print the tokens and the cost. It uses the plans that are signed in. `--count` only counts the briefs and starts no agent. See [What the first fill of briefs costs](brief-cost.md) |
 | `npm run agents:list` | Write `src/host/agent-packages.json`, the versions and hashes that the app may download. Run it after an update of a vendor SDK, or with `-- --codex <version>` for another Codex. It asks the npm registry |
 | `npm run check:agents` | Start the built app without vendor packages in reach, add each agent from its real source, and check that it starts. Downloads several hundred MB. Run `npm run build` first |
 | `npm run preview` | Launch the production build |

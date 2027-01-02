@@ -140,7 +140,20 @@ export function renderReport(results) {
     ...(unfinished.length > 0
       ? [
           '### Runs that did not finish',
-          unfinished.map((run) => `- ${run.project}, ${run.agent}, ${run.startedAt}: ${run.status}${run.reason ? `. ${run.reason.replace(/\s+/g, ' ')}` : ''}`).join('\n')
+          table(
+            ['Project', 'Agent', 'Mode', 'Started', 'Requests', 'Input', 'Cache writes', 'Cache reads', 'Output', 'Cost', 'Why'],
+            unfinished.map((run) => [
+              run.project,
+              run.agent,
+              run.permissionMode ?? 'supervised',
+              run.startedAt.slice(0, 16),
+              run.requests.length,
+              ...TOKEN_KINDS.map((kind) => (Number.isFinite(run.tokens?.[kind]) ? count(run.tokens[kind]) : 'not reported')),
+              Number.isFinite(run.costUsd) ? dollars(run.costUsd) : 'not reported',
+              // The whole reason is in the results.
+              `${run.status}: ${(run.reason ?? '').replace(/[\s|]+/g, ' ').split('. ')[0]}`
+            ])
+          )
         ]
       : []),
     `All Claude runs together: ${dollars(spentByClaude(results))}, as Claude reports it.`

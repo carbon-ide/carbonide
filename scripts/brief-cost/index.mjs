@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Measures the tokens of a first fill of briefs with real agents. This uses the plans that are signed in on this computer
 // and can cost real money. See docs/brief-cost.md.
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -90,9 +90,7 @@ const stopped = await measure(app, {
   countOnly: values.count,
   log: console.log
 })
-const report = renderReport(readResults(file))
-writeFileSync(file.replace(/(\.json)?$/, '.tables.md'), `${report}\n`)
-console.log(`\n${report}`)
+console.log(`\n${renderReport(readResults(file))}`)
 if (stopped) {
   console.log(`\nStopped early. ${stopped}`)
 }

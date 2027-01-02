@@ -1,0 +1,776 @@
+{
+  "projects": {
+    "small": {
+      "source": "fixtures/bike-depot of this repository",
+      "commit": "8e5f331585879d25be3c1ac3c3f3a7413d9a2c24",
+      "codeFiles": 63,
+      "briefs": 152,
+      "files": 63,
+      "groups": 18,
+      "requests": 5,
+      "symbols": 71
+    }
+  },
+  "skipped": {
+    "cursor": "missing: Set CURSOR_API_KEY to a key from the Cursor dashboard, or sign in with Cursor.auth.login(), then try again. The Cursor SDK does not use the `agent login` sign-in."
+  },
+  "runs": [
+    {
+      "project": "small",
+      "agent": "claude",
+      "startedAt": "2027-01-02T04:35:46.371Z",
+      "status": "incomplete",
+      "requests": [
+        {
+          "briefs": 40,
+          "files": 20,
+          "groups": 0,
+          "ms": 121738,
+          "error": null,
+          "denied": [
+            "Bash: cd \"app/(depot)\" && for f in layout.tsx $(find bikes repairs reports riders settings stations -name '*.tsx'); do echo \"=== $f\"; cat \"$f\"; done",
+            "Bash: find \"app/(depot)\" -name '*.tsx' -print0 | xargs -0 node .carbon/skills/update/scripts/briefs.mjs status",
+            "Write: /tmp/briefs-draft-8f3kq27x.json",
+            "Bash: printenv TMPDIR",
+            "Write: /tmp/carbonide-draft-5b91e7c4.json"
+          ],
+          "tools": {
+            "Bash": 9,
+            "Read": 20,
+            "Write": 2
+          },
+          "tokens": {
+            "input": 2207,
+            "cacheWrite": 65870,
+            "cacheRead": 537425,
+            "output": 8174
+          },
+          "costUsd": 0.7941599,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 9,
+          "largestContext": 78862
+        }
+      ],
+      "tokens": {
+        "input": 2207,
+        "cacheWrite": 65870,
+        "cacheRead": 537425,
+        "output": 8174
+      },
+      "costUsd": 0.7941599,
+      "ms": 121738,
+      "calls": 9,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-6"
+      ],
+      "version": "2.1.358",
+      "context": {
+        "added": {
+          "start": 36824,
+          "request": 610,
+          "answers": 6988,
+          "skills": 23561,
+          "code": 7377,
+          "script": 3306,
+          "other": 196
+        },
+        "held": {
+          "start": 331416,
+          "request": 5490,
+          "answers": 33875,
+          "skills": 186382,
+          "code": 32655,
+          "script": 13096,
+          "other": 400
+        }
+      },
+      "reason": "The agent wrote no briefs for a request. It said: r all 40 briefs. They are in the first draft I tried to save, but the brief script hasn't checked them.\n- Nothing in the project changed.\n\n**What I need from you**\nDo one of these, and I can save the briefs:\n- Tell me the exact folder where drafts are allowed.\n- Allow file writes to `/tmp/briefs-draft-8f3kq27x.json`.\n\nAfter that I only need to write the draft, run the script's `write` command and check the result with `status`. If any of the files change before then, I'll read those again first.",
+      "endedAt": "2027-01-02T04:37:48.113Z"
+    },
+    {
+      "project": "small",
+      "agent": "claude",
+      "startedAt": "2027-01-02T04:42:54.600Z",
+      "status": "complete",
+      "requests": [
+        {
+          "briefs": 40,
+          "files": 20,
+          "groups": 0,
+          "ms": 73128,
+          "error": null,
+          "denied": [
+            "Bash: cat .carbon/skills/update/SKILL.md; cd \"app/(depot)\"; F=$(find . -name '*.tsx' | sort); echo \"$F\"; echo \"$F\" | while read -r f; do echo \"=== $f\"; cat \"$f\"; done"
+          ],
+          "tools": {
+            "Bash": 5,
+            "Read": 21,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 2203,
+            "cacheWrite": 44984,
+            "cacheRead": 291575,
+            "output": 6840
+          },
+          "costUsd": 0.5548329,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 7,
+          "largestContext": 57976
+        },
+        {
+          "briefs": 41,
+          "files": 20,
+          "groups": 0,
+          "ms": 46725,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 12,
+            "cacheWrite": 37368,
+            "cacheRead": 474337,
+            "output": 6276
+          },
+          "costUsd": 0.5193793999999999,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 95344
+        },
+        {
+          "briefs": 48,
+          "files": 20,
+          "groups": 0,
+          "ms": 45592,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 551,
+            "cacheWrite": 24863,
+            "cacheRead": 745159,
+            "output": 6125
+          },
+          "costUsd": 0.47263980000000005,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 120207
+        },
+        {
+          "briefs": 22,
+          "files": 3,
+          "groups": 17,
+          "ms": 37132,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 5,
+            "Read": 3,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 551,
+            "cacheWrite": 18112,
+            "cacheRead": 907153,
+            "output": 4644
+          },
+          "costUsd": 0.42141059999999997,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 138319
+        },
+        {
+          "briefs": 1,
+          "files": 0,
+          "groups": 1,
+          "ms": 10013,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Write": 1,
+            "Bash": 2,
+            "Read": 1
+          },
+          "tokens": {
+            "input": 545,
+            "cacheWrite": 10522,
+            "cacheRead": 566214,
+            "output": 692
+          },
+          "costUsd": 0.2134387999999996,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 3,
+          "largestContext": 148841
+        }
+      ],
+      "tokens": {
+        "input": 3862,
+        "cacheWrite": 135849,
+        "cacheRead": 2984438,
+        "output": 24577
+      },
+      "costUsd": 2.1817014999999995,
+      "ms": 212590,
+      "calls": 28,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-6"
+      ],
+      "version": "2.1.358",
+      "context": {
+        "added": {
+          "start": 36922,
+          "request": 4701,
+          "answers": 17785,
+          "skills": 3615,
+          "hidden": 61612,
+          "script": 12165,
+          "code": 11789,
+          "other": 253
+        },
+        "held": {
+          "start": 1033816,
+          "request": 68552,
+          "answers": 271258,
+          "skills": 92702,
+          "hidden": 878401,
+          "script": 201391,
+          "code": 216213,
+          "other": 3136
+        }
+      },
+      "reason": null,
+      "endedAt": "2027-01-02T04:46:29.861Z"
+    },
+    {
+      "project": "small",
+      "agent": "claude",
+      "startedAt": "2027-01-02T04:46:30.221Z",
+      "status": "complete",
+      "requests": [
+        {
+          "briefs": 40,
+          "files": 20,
+          "groups": 0,
+          "ms": 50681,
+          "error": null,
+          "denied": [
+            "Bash: cat .carbon/skills/update/SKILL.md; cd \"app/(depot)\"; F=$(find . -name '*.tsx' | sort); echo \"$F\"; echo \"$F\" | while read f; do echo \"=== $f\"; cat \"$f\"; done"
+          ],
+          "tools": {
+            "Bash": 5,
+            "Read": 21,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 2203,
+            "cacheWrite": 65648,
+            "cacheRead": 395062,
+            "output": 6743
+          },
+          "costUsd": 0.7389023,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 7,
+          "largestContext": 78640
+        },
+        {
+          "briefs": 41,
+          "files": 20,
+          "groups": 0,
+          "ms": 45791,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 12,
+            "cacheWrite": 24597,
+            "cacheRead": 548240,
+            "output": 6181
+          },
+          "costUsd": 0.4300919999999998,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 103237
+        },
+        {
+          "briefs": 48,
+          "files": 20,
+          "groups": 0,
+          "ms": 45231,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 551,
+            "cacheWrite": 24772,
+            "cacheRead": 799989,
+            "output": 6113
+          },
+          "costUsd": 0.4826378,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 128009
+        },
+        {
+          "briefs": 22,
+          "files": 3,
+          "groups": 17,
+          "ms": 35949,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 4,
+            "Read": 3,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 551,
+            "cacheWrite": 18856,
+            "cacheRead": 964790,
+            "output": 4520
+          },
+          "costUsd": 0.43640999999999974,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 146865
+        },
+        {
+          "briefs": 1,
+          "files": 0,
+          "groups": 1,
+          "ms": 9410,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Write": 1,
+            "Bash": 2
+          },
+          "tokens": {
+            "input": 545,
+            "cacheWrite": 10371,
+            "cacheRead": 600204,
+            "output": 623
+          },
+          "costUsd": 0.21764879999999964,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 3,
+          "largestContext": 157236
+        }
+      ],
+      "tokens": {
+        "input": 3862,
+        "cacheWrite": 144244,
+        "cacheRead": 3308285,
+        "output": 24180
+      },
+      "costUsd": 2.305690899999999,
+      "ms": 187062,
+      "calls": 28,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-6"
+      ],
+      "version": "2.1.358",
+      "context": {
+        "added": {
+          "start": 36915,
+          "request": 4701,
+          "answers": 17839,
+          "skills": 3615,
+          "hidden": 69414,
+          "script": 11830,
+          "code": 12666,
+          "other": 257
+        },
+        "held": {
+          "start": 1033620,
+          "request": 68552,
+          "answers": 272056,
+          "skills": 92702,
+          "hidden": 1181106,
+          "script": 198693,
+          "code": 223556,
+          "other": 3187
+        }
+      },
+      "reason": null,
+      "endedAt": "2027-01-02T04:49:39.912Z"
+    },
+    {
+      "project": "small",
+      "agent": "codex",
+      "startedAt": "2027-01-02T04:49:41.946Z",
+      "status": "error",
+      "requests": [
+        {
+          "briefs": 40,
+          "files": 20,
+          "groups": 0,
+          "ms": 5220,
+          "error": "The turn was cancelled.",
+          "denied": [
+            "Run: /bin/bash -lc \"cat .carbon/skills/initialize/SKILL.md && printf '\\\\n---FILES---\\\\n' && rg --files .carbon/briefs app/'(depot)'\""
+          ],
+          "tools": {
+            "Run": 1
+          },
+          "tokens": {
+            "input": 2726,
+            "cacheWrite": null,
+            "cacheRead": 9344,
+            "output": 103
+          },
+          "costUsd": null,
+          "models": [
+            "gpt-6-luna"
+          ],
+          "calls": 1,
+          "largestContext": null
+        }
+      ],
+      "tokens": {
+        "input": 2726,
+        "cacheWrite": null,
+        "cacheRead": 9344,
+        "output": 103
+      },
+      "costUsd": null,
+      "ms": 5220,
+      "calls": 1,
+      "models": [
+        "gpt-6-luna"
+      ],
+      "version": null,
+      "reason": "The turn was cancelled.",
+      "endedAt": "2027-01-02T04:49:47.167Z"
+    },
+    {
+      "project": "small",
+      "agent": "codex",
+      "startedAt": "2027-01-02T04:50:40.350Z",
+      "status": "incomplete",
+      "requests": [
+        {
+          "briefs": 40,
+          "files": 20,
+          "groups": 0,
+          "ms": 28480,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Run": 4
+          },
+          "tokens": {
+            "input": 9915,
+            "cacheWrite": null,
+            "cacheRead": 65538,
+            "output": 1293
+          },
+          "costUsd": null,
+          "models": [
+            "gpt-6-luna"
+          ],
+          "calls": 5,
+          "largestContext": null
+        }
+      ],
+      "tokens": {
+        "input": 9915,
+        "cacheWrite": null,
+        "cacheRead": 65538,
+        "output": 1293
+      },
+      "costUsd": null,
+      "ms": 28480,
+      "calls": 5,
+      "models": [
+        "gpt-6-luna"
+      ],
+      "version": null,
+      "reason": "The agent wrote no briefs for a request. It said: uested briefs that are missing or stale.\n\nThe skill is available, and all 20 requested source files are present with no saved briefs. I’m reading their current contents now so each description reflects the actual page or fallback behavior.\n\nI read and followed the initialize skill. All 20 listed files are present, and the status check found no saved briefs for them, so they need briefs.\n\nI couldn’t save the briefs because this conversation’s workspace is mounted read-only. No files were changed.",
+      "endedAt": "2027-01-02T04:51:08.832Z"
+    },
+    {
+      "project": "small",
+      "agent": "codex",
+      "permissionMode": "accept-edits",
+      "startedAt": "2027-01-02T04:54:01.429Z",
+      "status": "incomplete",
+      "requests": [
+        {
+          "briefs": 40,
+          "files": 20,
+          "groups": 0,
+          "ms": 61824,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Run": 6
+          },
+          "tokens": {
+            "input": 15097,
+            "cacheWrite": null,
+            "cacheRead": 111499,
+            "output": 3054
+          },
+          "costUsd": null,
+          "models": [
+            "gpt-6-luna"
+          ],
+          "calls": 7,
+          "largestContext": null
+        },
+        {
+          "briefs": 41,
+          "files": 20,
+          "groups": 0,
+          "ms": 43540,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Run": 4
+          },
+          "tokens": {
+            "input": 6921,
+            "cacheWrite": null,
+            "cacheRead": 131687,
+            "output": 2137
+          },
+          "costUsd": null,
+          "models": [
+            "gpt-6-luna"
+          ],
+          "calls": 5,
+          "largestContext": null
+        },
+        {
+          "briefs": 48,
+          "files": 20,
+          "groups": 0,
+          "ms": 40065,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Run": 3
+          },
+          "tokens": {
+            "input": 6907,
+            "cacheWrite": null,
+            "cacheRead": 133264,
+            "output": 1967
+          },
+          "costUsd": null,
+          "models": [
+            "gpt-6-luna"
+          ],
+          "calls": 4,
+          "largestContext": null
+        },
+        {
+          "briefs": 22,
+          "files": 3,
+          "groups": 17,
+          "ms": 13607,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Run": 5
+          },
+          "tokens": {
+            "input": 3079,
+            "cacheWrite": null,
+            "cacheRead": 241475,
+            "output": 397
+          },
+          "costUsd": null,
+          "models": [
+            "gpt-6-luna"
+          ],
+          "calls": 6,
+          "largestContext": null
+        }
+      ],
+      "tokens": {
+        "input": 32004,
+        "cacheWrite": null,
+        "cacheRead": 617925,
+        "output": 7555
+      },
+      "costUsd": null,
+      "ms": 159036,
+      "calls": 22,
+      "models": [
+        "gpt-6-luna"
+      ],
+      "version": null,
+      "reason": "The agent wrote no briefs for a request. It said: \n\nI’ll check the initialize skill and status for the three files and all named capabilities and features, then fill only missing or stale briefs.\n\nThe initialize skill is available. I haven’t written the briefs yet: the listed files are missing their saved briefs, and I still need to check the named capabilities and features.",
+      "endedAt": "2027-01-02T04:56:40.475Z"
+    },
+    {
+      "project": "small",
+      "agent": "codex",
+      "permissionMode": "accept-edits",
+      "startedAt": "2027-01-02T04:57:24.149Z",
+      "status": "incomplete",
+      "requests": [
+        {
+          "briefs": 40,
+          "files": 20,
+          "groups": 0,
+          "ms": 61413,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Run": 6
+          },
+          "tokens": {
+            "input": 15000,
+            "cacheWrite": null,
+            "cacheRead": 111171,
+            "output": 3021
+          },
+          "costUsd": null,
+          "models": [
+            "gpt-6-luna"
+          ],
+          "calls": 7,
+          "largestContext": null
+        },
+        {
+          "briefs": 41,
+          "files": 20,
+          "groups": 0,
+          "ms": 50423,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Run": 4
+          },
+          "tokens": {
+            "input": 8289,
+            "cacheWrite": null,
+            "cacheRead": 135319,
+            "output": 2156
+          },
+          "costUsd": null,
+          "models": [
+            "gpt-6-luna"
+          ],
+          "calls": 5,
+          "largestContext": null
+        },
+        {
+          "briefs": 48,
+          "files": 20,
+          "groups": 0,
+          "ms": 10241,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Run": 2
+          },
+          "tokens": {
+            "input": 3742,
+            "cacheWrite": null,
+            "cacheRead": 101110,
+            "output": 291
+          },
+          "costUsd": null,
+          "models": [
+            "gpt-6-luna"
+          ],
+          "calls": 3,
+          "largestContext": null
+        },
+        {
+          "briefs": 48,
+          "files": 20,
+          "groups": 0,
+          "ms": 12038,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Run": 2
+          },
+          "tokens": {
+            "input": 4470,
+            "cacheWrite": null,
+            "cacheRead": 113021,
+            "output": 443
+          },
+          "costUsd": null,
+          "models": [
+            "gpt-6-luna"
+          ],
+          "calls": 3,
+          "largestContext": null
+        }
+      ],
+      "tokens": {
+        "input": 31501,
+        "cacheWrite": null,
+        "cacheRead": 460621,
+        "output": 5911
+      },
+      "costUsd": null,
+      "ms": 134115,
+      "calls": 18,
+      "models": [
+        "gpt-6-luna"
+      ],
+      "version": null,
+      "reason": "The agent wrote no briefs for the same request twice. It said: \n\nThese files were reported missing in the prior status check. I’ll reread their current contents and write their briefs, then verify the status.\n\nI reviewed the 20 files, but haven’t written the briefs. The previous request already found them missing, so they still need to be written.",
+      "endedAt": "2027-01-02T04:59:38.277Z"
+    }
+  ]
+}
