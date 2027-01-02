@@ -238,8 +238,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
     const isPage = hub === pageFunctions
     // What a page calls before its one component counts, also when many pages call it, such as a check of who is signed in.
     const withEveryday = isPage && !isScreen
-    // A page can be the screen itself and still run on the server, when it shows several components.
-    for (const id of !isScreen ? hub : isPage ? hub.filter(isServer) : []) {
+    // A page or a server component can be the screen itself and still run on the server, such as one that shows several components.
+    for (const id of !isScreen ? hub : inBrowser ? [] : hub.filter(isServer)) {
       const node = nodes.get(id)!
       for (const use of node.code?.uses ?? []) {
         const { kind, to } = use

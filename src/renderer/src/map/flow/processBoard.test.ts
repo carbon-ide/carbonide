@@ -224,15 +224,18 @@ describe('what makes a page work', () => {
 
   it('puts what a component below a server page calls where that component runs', () => {
     const api = 'app/api/shop/route.ts'
-    const cardsFor = (badge: string): string[] => {
+    const cardsFor = (badge: string, ...others: string[]): string[] => {
       const graph = graphWith([
         codeNode('app/shop/page.tsx', 'ShopPage', [uses('calls', 'loadShop', 'lib/shop.ts'), uses('shows', 'View', 'components/View.tsx')]),
         moduleNode('components/View.tsx', { badges: [badge] }),
         codeNode('components/View.tsx', 'View', [uses('shows', 'Frame', 'components/Frame.tsx')]),
         // Without a mark of its own, a component runs where the one above it does.
         moduleNode('components/Frame.tsx', { badges: ['server'] }),
-        codeNode('components/Frame.tsx', 'Frame', [uses('calls', 'readBikes', 'lib/bikes.ts'), uses('shows', 'Table', 'components/Table.tsx')]),
-        codeNode('components/Table.tsx', 'Table'),
+        codeNode('components/Frame.tsx', 'Frame', [
+          uses('calls', 'readBikes', 'lib/bikes.ts'),
+          ...['Table', ...others].map((name) => uses('shows', name, `components/${name}.tsx`))
+        ]),
+        ...['Table', ...others].map((name) => codeNode(`components/${name}.tsx`, name)),
         codeNode('lib/shop.ts', 'loadShop'),
         codeNode('lib/bikes.ts', 'readBikes', [uses('requests', 'GET', api)]),
         codeNode(api, 'GET')
@@ -243,6 +246,9 @@ describe('what makes a page work', () => {
     expect(cardsFor('client')).toContain('Read bikes | Screen → Server | 2 steps')
     expect(cardsFor('client')).toContain('Load shop | Server')
     expect(cardsFor('server')).toContain('Read bikes | Server | 2 steps')
+    // With two components below it, `Frame` is the screen itself.
+    expect(cardsFor('client', 'Filter')).toContain('Read bikes | Screen → Server | 2 steps')
+    expect(cardsFor('server', 'Filter')).toContain('Read bikes | Server | 2 steps')
   })
 
   it('shows what `getServerSideProps` loads on the server, also when the page shows several components', () => {
