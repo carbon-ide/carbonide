@@ -284,7 +284,10 @@ describe('what makes a page work', () => {
     ])
     const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, file, badges: ['server'] } : node))
     const own = { ...graph, nodes }
-    const cards = cardsOf(boardOf(own, idOf(boardOf(own, SHOP), 'Load bikes'))).join()
+    const page = boardOf(own, SHOP)
+    // No arrow, because the screen asks the server for nothing here.
+    expect(cardsOf(page)).toContain('Load bikes | Screen and Server | 2 steps')
+    const cards = cardsOf(boardOf(own, idOf(page, 'Load bikes'))).join()
     expect(cards).toContain('Load bikes | Server')
     expect(cards).toContain('Use bike search | Screen')
   })

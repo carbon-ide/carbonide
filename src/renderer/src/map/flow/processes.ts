@@ -23,7 +23,8 @@ export type Process = {
   key: string
   /** The function that gives the process its name when nobody wrote one. */
   lead: string
-  place: Place
+  /** Where it begins. Functions that share a helper are one process, and it can begin in several places. */
+  starts: Place[]
   steps: Step[]
   /** Small functions of a screen that do nothing together. They have no steps. */
   isRest: boolean
@@ -394,8 +395,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
       rest.push(...own)
       continue
     }
-    const place = own.every((entry) => startOf(entry) === 'Server') ? 'Server' : 'Screen'
-    processes.push({ key: root, lead: leadOf(own), place, steps: stepsOf(index, own, functions, startOf), isRest: false })
+    const starts = [...new Set(own.map(startOf))].sort()
+    processes.push({ key: root, lead: leadOf(own), starts, steps: stepsOf(index, own, functions, startOf), isRest: false })
     own.forEach((entry) => processOf.set(entry, root))
   }
 
@@ -414,7 +415,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
           if (!processOf.has(to)) {
             processOf.set(to, to)
             const functions = [...reach(index, [to], (other) => isHub(other) || isEntry(other))].sort()
-            processes.push({ key: to, lead: to, place: 'Background', steps: stepsOf(index, [to], functions, () => 'Background'), isRest: false })
+            processes.push({ key: to, lead: to, starts: ['Background'], steps: stepsOf(index, [to], functions, () => 'Background'), isRest: false })
           }
           addWay(key, processOf.get(to)!, true)
         } else if (processOf.has(to) && isEntry(to)) {
@@ -428,7 +429,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
   const others = [...new Set([...rest, ...[...used].filter((id) => !isHub(id) && !taken.has(id))])].sort()
   if (others.length > 0) {
     const steps: Step[] = others.map((lead) => ({ lead, place: 'Screen', functions: [lead] }))
-    processes.push({ key: 'rest', lead: others[0]!, place: 'Screen', steps, isRest: true })
+    processes.push({ key: 'rest', lead: others[0]!, starts: ['Screen'], steps, isRest: true })
   }
   return { processes, ways: [...ways.values()], screen: [...around] }
 }

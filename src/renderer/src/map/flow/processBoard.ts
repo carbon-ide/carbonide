@@ -110,7 +110,7 @@ function asCode(part: Part, id: string): Part {
 }
 
 function processPart(index: CodeIndex, process: Process): Part {
-  const { isRest, lead, steps } = process
+  const { isRest, lead, starts, steps } = process
   const names = index.graph.processNames?.processes
   const written = steps.map((step) => names?.[step.lead]).find((name) => name !== undefined)
   const only = onlyStep(process)
@@ -125,7 +125,8 @@ function processPart(index: CodeIndex, process: Process): Part {
     ...(written ? { briefId: null } : {}),
     name: written?.name ?? readableName(index, lead),
     text: written?.text ?? index.nodes.get(lead)!.doc,
-    detail: [...new Set(steps.map(({ place }) => place))].join(' → '),
+    // An arrow means that one place asks the other. A process that begins in both has no such order.
+    detail: starts.length > 1 ? starts.join(' and ') : [...new Set(steps.map(({ place }) => place))].join(' → '),
     size: only ? (hasInside ? countText(only.functions.length, 'function') : '') : countText(steps.length, 'step')
   }
   return asCode(part, lead)
