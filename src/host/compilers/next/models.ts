@@ -1,6 +1,6 @@
 import * as ts from 'typescript'
 import type { DataModel, GraphNode, ModelField, ModelUse, ModelUseKind, ProjectData } from '../../../shared/graph'
-import { calledName, lineOf, nameOf, visit, type SourceCode } from './sourceCode'
+import { ACTION_NAMES, calledName, lineOf, nameOf, visit, type SourceCode } from './sourceCode'
 
 /**
  * The models of AWS Amplify, and the functions that read or change them. A function can use the client of Amplify, or a
@@ -111,6 +111,67 @@ function readModels({ sources, code }: Input): DataModel[] {
     }
   }
   return [...models.values()].sort((a, b) => (a.name < b.name ? -1 : 1))
+}
+
+/** What a `switch`, or an `if` with one text, looks at to find the action. Null for every other one. */
+function actionSubject(node: ts.Node): string | null {
+  const subject = ts.isSwitchStatement(node)
+    ? node.expression
+    : ts.isIfStatement(node) &&
+        ts.isBinaryExpression(node.expression) &&
+        node.expression.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+        ts.isStringLiteralLike(node.expression.right)
+      ? node.expression.left
+      : null
+  return subject && ACTION_NAMES.has(calledName(plain(subject)) ?? '') ? plain(subject).getText() : null
+}
+
+function leaves(statements: readonly ts.Statement[]): boolean {
+  const last = statements.at(-1)
+  return last !== undefined && (ts.isBlock(last) ? leaves(last.statements) : ts.isReturnStatement(last) || ts.isThrowStatement(last) || ts.isBreakOrContinueStatement(last))
+}
+
+/** The actions that run a case, also those of the cases above that go on into it. Null when one of them is not clear. */
+function actionsOfCase(clause: ts.CaseClause): string[] | null {
+  const { clauses } = clause.parent
+  const found: string[] = []
+  for (let at = clauses.indexOf(clause); at >= 0; at -= 1) {
+    const own = clauses[at]!
+    if (own !== clause && leaves(own.statements)) {
+      break
+    }
+    if (!ts.isCaseClause(own) || !ts.isStringLiteralLike(own.expression)) {
+      return null
+    }
+    found.push(own.expression.text)
+  }
+  return found.sort()
+}
+
+/** The only actions that some code of a handler runs for. Null when it can run for any. */
+function actionsAt(node: ts.Node): string[] | null {
+  let found: string[] | null = null
+  let child = node
+  for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
+    if (ts.isCaseClause(parent) && child !== parent.expression && actionSubject(parent.parent.parent) !== null) {
+      found = actionsOfCase(parent) ?? found
+    } else if (ts.isIfStatement(parent) && child === parent.thenStatement && actionSubject(parent) !== null) {
+      found = [((parent.expression as ts.BinaryExpression).right as ts.StringLiteralLike).text]
+    }
+    child = parent
+  }
+  if (found === null) {
+    return null
+  }
+  // When the handler looks at two things, such as `event.action` and `item.type`, it is not clear which one is the action.
+  const subjects = new Set<string>()
+  visit(child, (own) => {
+    const subject = actionSubject(own)
+    if (subject !== null) {
+      subjects.add(subject)
+    }
+  })
+  return subjects.size === 1 ? found : null
 }
 
 export function readData(input: Input): ProjectData {
@@ -235,11 +296,18 @@ function readUses({ sources, nodes, code, resolveFile }: Input, models: Readonly
   const helpers = new Map<string, Map<number, Set<ModelUseKind>>>()
   let hasNew = true
   const add = (at: ts.Node, kind: ModelUseKind, tables: readonly Table[]): void => {
-    const from = around(at)?.id
-    for (const table of from ? tables : []) {
+    const owner = around(at)
+    for (const table of owner ? tables : []) {
       if ('model' in table) {
-        const use = { from: from!, model: table.model, kind, line: lineOf(at) }
-        uses.set(JSON.stringify(use), use)
+        const use: ModelUse = { from: owner!.id, model: table.model, kind, line: lineOf(at) }
+        const key = JSON.stringify(use)
+        const known = uses.get(key)
+        const actions = owner!.label === 'handler' ? actionsAt(at) : null
+        // Two uses on one line count as one, which runs for the actions of both.
+        if (actions && (!known || known.actions)) {
+          use.actions = [...new Set([...(known?.actions ?? []), ...actions])].sort()
+        }
+        uses.set(key, use)
         continue
       }
       const own = helpers.get(table.owner) ?? new Map<number, Set<ModelUseKind>>()

@@ -585,6 +585,60 @@ describe('what makes a page work', () => {
     expect(linesOf(step)).toEqual(['POST > store', 'store > Order (reads, changes)'])
   })
 
+  describe('with a handler that uses a model for each action', () => {
+    const file = 'amplify/data/handler.ts'
+    const from = `fn:${file}::handler:0`
+    const panel = 'components/Panel.tsx'
+    const inPanel = { exported: false, parent: `fn:${panel}::Panel:0` }
+    const ask = (kind: 'requests' | 'starts', text: string): GraphNode['code'] => codeNode('', '', [{ ...uses(kind, 'handler', file), text }]).code
+    const graphOf = (...nodes: GraphNode[]): Graph => ({
+      ...graphWith([...shopCode().slice(0, 1), ...nodes, codeNode(file, 'handler')]),
+      data: {
+        ...SHOP_DATA,
+        uses: [
+          { from, model: 'Order', kind: 'reads', line: 5, actions: ['order'] },
+          { from, model: 'OrderLine', kind: 'changes', line: 6, actions: ['removeLine'] }
+        ]
+      }
+    })
+    const asking = (kind: 'requests' | 'starts', actions: Record<string, string>): GraphNode[] => [
+      codeNode(panel, 'Panel'),
+      ...Object.entries(actions).map(([name, text]) => codeNode(panel, name, ask(kind, text)!.uses, inPanel))
+    ]
+    const modelBoardOf = (graph: Graph, name: string): PartBoard => boardOf(graph, `model:${JSON.stringify([SHOP, name])}`)
+
+    it('shows only the models of the action that a process asks for', () => {
+      const graph = graphOf(...asking('requests', { loadOrder: 'order', removeLine: 'removeLine' }))
+      const page = boardOf(graph, SHOP)
+      const load = boardOf(graph, idOf(page, 'Load order'))
+      expect(linesOf(load)).toContain('Data > Order (reads)')
+      expect(linesOf(load).join()).not.toContain('OrderLine')
+      expect(linesOf(boardOf(graph, idOf(page, 'Remove line')))).toContain('Data > OrderLine (changes)')
+      expect(cardsOf(modelBoardOf(graph, 'OrderLine')).join()).not.toContain('Load order')
+      expect(cardsOf(modelBoardOf(graph, 'OrderLine')).join()).toContain('Remove line')
+    })
+
+    it('shows all of them when a process asks for no action', () => {
+      const graph = graphOf(...asking('requests', { loadOrder: 'handler' }))
+      const lines = linesOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Load order')))
+      expect(lines).toEqual(expect.arrayContaining(['Data > Order (reads)', 'Data > OrderLine (changes)']))
+    })
+
+    it('shows those of every action that leads to a job', () => {
+      const linesFor = (actions: Record<string, string>): string[] => {
+        const graph = graphOf(...asking('starts', actions))
+        return linesOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Data')))
+      }
+      expect(linesFor({ loadOrder: 'order' })).toEqual(['handler > Order (reads)'])
+      expect(linesFor({ loadOrder: 'order', removeLine: 'removeLine' })).toEqual(['handler > Order (reads)', 'handler > OrderLine (changes)'])
+    })
+
+    it('counts what the screen itself asks for', () => {
+      const graph = graphOf(codeNode(panel, 'Panel', ask('requests', 'order')!.uses))
+      expect(linesOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Data')))).toEqual(['handler > Order (reads)'])
+    })
+  })
+
   it('shows on the map of a model who changes it, who only reads it, and what belongs to it', () => {
     const graph = { ...graphWith(shopCode()), data: SHOP_DATA }
     const board = boardOf(graph, `model:${JSON.stringify([SHOP, 'Order'])}`)

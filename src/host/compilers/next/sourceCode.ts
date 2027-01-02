@@ -3,6 +3,9 @@ import type { GraphNode } from '../../../shared/graph'
 
 export type CodeNode = GraphNode & { file: string; code: NonNullable<GraphNode['code']> }
 
+/** What a message calls the thing that the other side should do. */
+export const ACTION_NAMES = new Set(['action', 'operation', 'type'])
+
 /** In the order of the code. A long sum is nested as deep as it is long, too deep to visit one part inside the other. */
 export function visit(root: ts.Node, see: (node: ts.Node) => void): void {
   const waiting = [root]

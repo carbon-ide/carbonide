@@ -2,7 +2,7 @@ import { posix } from 'node:path'
 import * as ts from 'typescript'
 import type { GraphNode, ModelUse, NodeUse } from '../../../shared/graph'
 import type { Structural } from './routes'
-import { calledName, lineOf, nameOf, visit, type CodeNode, type SourceCode } from './sourceCode'
+import { ACTION_NAMES, calledName, lineOf, nameOf, visit, type CodeNode, type SourceCode } from './sourceCode'
 
 /**
  * The ways from one function to another one that runs somewhere else. A `fetch` names the address of a route handler. With
@@ -29,8 +29,6 @@ const FETCHES = /fetch|request|axios|swr/i
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 /** Endpoints of the Pages Router. */
 const PAGES_API = /^(src\/)?pages\/api[/.]/
-/** What a message calls the thing that the other side should do. */
-const ACTION_NAMES = new Set(['action', 'operation', 'type'])
 /** More ways to write one address than this are not followed. */
 const MAX_ADDRESSES = 8
 

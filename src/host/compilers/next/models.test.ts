@@ -90,6 +90,54 @@ describe('the models of AWS Amplify', () => {
     expect(uses.map(({ from, kind, model }) => `${from} ${kind} ${model}`)).toEqual(['fn:amplify/worker.ts::load:0 reads Bike'])
   })
 
+  describe('in the handler of a cloud function', () => {
+    const inHandler = (...lines: string[]): string[] =>
+      dataOf({ 'amplify/worker.ts': [IMPORT, ...TABLE, 'export const handler = async (event) => {', ...lines, '}'] })
+        .uses.filter(({ from }) => from === 'fn:amplify/worker.ts::handler:0')
+        .map(({ kind, model, actions }) => `${kind} ${model} for ${actions?.join(', ') ?? 'all'}`)
+        .sort()
+
+    it('have the actions that they are used for', () => {
+      expect(
+        inHandler(
+          '  switch (event.action) {',
+          "    case 'bike': return getItem(table.bikes, event.id)",
+          "    case 'addRide':",
+          "    case 'saveRide': { await putItem(table.rides, event.ride); break }",
+          '    default: return queryAll({ TableName: table.rides })',
+          '  }'
+        )
+      ).toEqual(['changes Ride for addRide, saveRide', 'reads Bike for bike', 'reads Ride for all'])
+      expect(
+        inHandler(
+          "  if (event.action === 'bike') { return getItem(table.bikes, event.id) } else { await putItem(table.rides, event.ride) }",
+          '  return client.models.Bike.delete(event)'
+        )
+      ).toEqual(['changes Bike for all', 'changes Ride for all', 'reads Bike for bike'])
+    })
+
+    it('keep the actions of cases that go on into the next one, and of one line', () => {
+      expect(
+        inHandler(
+          '  switch (event.action) {',
+          "    case 'save': await putItem(table.bikes, event.bike)",
+          "    case 'load': return getItem(table.bikes, event.id)",
+          "    case 'ride': return getItem(table.rides, event.id); case 'last': return getItem(table.rides, 'last')",
+          '  }'
+        )
+      ).toEqual(['changes Bike for save', 'reads Bike for load, save', 'reads Ride for last, ride'])
+    })
+
+    it('have no actions when it is not clear what the action is', () => {
+      const ride = "    case 'ride': return getItem(table.rides, event.id)"
+      expect(inHandler('  switch (event.size) {', ride, '  }')).toEqual(['reads Ride for all'])
+      expect(inHandler("  if (event.item.type === 'bike') await putItem(table.bikes, event.item)", '  switch (event.action) {', ride, '  }')).toEqual([
+        'changes Bike for all',
+        'reads Ride for all'
+      ])
+    })
+  })
+
   it('have no use where the table is not clear', () => {
     expect(
       usesIn(

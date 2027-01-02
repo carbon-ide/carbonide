@@ -10,6 +10,7 @@ import {
   pageProcesses,
   readableName,
   waysBetween,
+  type Asked,
   type CodeIndex,
   type PageProcesses,
   type Process,
@@ -119,7 +120,7 @@ function processPart(index: CodeIndex, process: Process): Part {
     return { ...code, briefId: null, name: 'Smaller parts', text: 'Parts of the screen that do nothing together', detail: 'Screen', size: countText(steps.length, 'part') }
   }
   // A single function that reads or changes something has a map too, because that shows what.
-  const hasInside = only !== null && (only.functions.length > 1 || modelsOf(index, only.functions).length > 0)
+  const hasInside = only !== null && (only.functions.length > 1 || modelsOf(index, only.functions, process.asked).length > 0)
   const part: Part = {
     ...code,
     ...(written ? { briefId: null } : {}),
@@ -174,9 +175,14 @@ function useText(kinds: ReadonlySet<ModelUseKind>): string {
 }
 
 /** The cards of the models that some functions use, and the lines to them. */
-function modelItems(index: CodeIndex, page: string, users: ReadonlyArray<{ id: string; functions: readonly string[] }>): { items: Item[]; ways: DrawnWay[] } {
+function modelItems(
+  index: CodeIndex,
+  page: string,
+  users: ReadonlyArray<{ id: string; functions: readonly string[] }>,
+  asked?: Asked
+): { items: Item[]; ways: DrawnWay[] } {
   const ways = users.flatMap(({ id, functions }) =>
-    modelsOf(index, functions).map(([name, kinds]) => ({ from: id, to: modelId(page, name), isJob: false, label: useText(kinds), name }))
+    modelsOf(index, functions, asked).map(([name, kinds]) => ({ from: id, to: modelId(page, name), isJob: false, label: useText(kinds), name }))
   )
   const names = [...new Set(ways.map(({ name }) => name))].sort()
   return {
@@ -391,7 +397,8 @@ function processBoard(index: CodeIndex, shown: Shown, page: string, process: Pro
   const after = others
     .map((other) => ({ id: processId(page, other.key), part: processPart(index, other) }))
     .filter((item) => led.has(item.id))
-  const models = modelItems(index, page, process.steps.map(({ lead, functions }) => ({ id: stepId(page, process.key, lead), functions })))
+  const users = process.steps.map(({ lead, functions }) => ({ id: stepId(page, process.key, lead), functions }))
+  const models = modelItems(index, page, users, process.asked)
   return { name: part.name, ...place(open, [...items, ...after, ...models.items], [...ways.values(), ...models.ways], shown) }
 }
 
@@ -422,7 +429,7 @@ function stepBoard(index: CodeIndex, shown: Shown, id: string, page: string, pro
     // What is not on the map is inside the card that leads to it.
     functions: own === from ? [own] : [own, ...functionsBelow(index, own, inside).filter((other) => !shownFunctions.has(other))]
   }))
-  const models = modelItems(index, page, users)
+  const models = modelItems(index, page, users, process.asked)
   return { name, ...place({ id, part }, [...items, ...models.items], [...ways, ...models.ways], shown) }
 }
 
@@ -443,14 +450,16 @@ function modelBoard(index: CodeIndex, shown: Shown, page: string, model: DataMod
       ;(ownKinds.has('changes') ? changing : reading).push({ id: own.id, part })
     }
     for (const process of processes) {
-      const kinds = new Map(modelsOf(index, process.steps.flatMap(({ functions }) => functions))).get(model.name)
+      const kinds = new Map(modelsOf(index, process.steps.flatMap(({ functions }) => functions), process.asked)).get(model.name)
       if (!kinds || process.isRest) {
         continue
       }
-      const key = JSON.stringify(process.steps.map(({ lead }) => lead).sort())
+      // Two pages can ask the same handler for different actions, and only one of them changes the model.
+      const changes = kinds.has('changes')
+      const key = JSON.stringify([changes, process.steps.map(({ lead }) => lead).sort()])
       const known = found.get(key)
       if (!known) {
-        found.set(key, { page: own.id, process, addresses: [own.label], changes: kinds.has('changes') })
+        found.set(key, { page: own.id, process, addresses: [own.label], changes })
       } else {
         known.addresses.push(own.label)
         if (own.id === page) {

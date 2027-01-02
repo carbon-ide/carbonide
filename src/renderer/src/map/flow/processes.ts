@@ -1,4 +1,4 @@
-import { isSymbol, type DataModel, type Graph, type GraphNode, type ModelUseKind, type NodeUse } from '../../../../shared/graph'
+import { isSymbol, type DataModel, type Graph, type GraphNode, type ModelUse, type ModelUseKind, type NodeUse } from '../../../../shared/graph'
 import { baseName } from '../heads'
 
 /**
@@ -28,7 +28,11 @@ export type Process = {
   steps: Step[]
   /** Small functions of a screen that do nothing together. They have no steps. */
   isRest: boolean
+  asked: Asked
 }
+
+/** The actions that a process asks a handler for, by the id of the handler. One that is asked for everything is not in it. */
+export type Asked = ReadonlyMap<string, ReadonlySet<string>>
 
 /** `isJob` is a job that is left for later, such as a message in a queue. */
 export type Way = { from: string; to: string; isJob: boolean }
@@ -52,7 +56,7 @@ export type CodeIndex = {
   pages: Map<string, PageProcesses>
   models: ReadonlyMap<string, DataModel>
   /** What each function does with models itself. */
-  modelUses: ReadonlyMap<string, ModelKinds>
+  modelUses: ReadonlyMap<string, ModelUse[]>
   /** The same, with what everyday code does for it. */
   knownUses: Map<string, ModelKinds>
 }
@@ -173,11 +177,10 @@ export function codeIndex(graph: Graph): CodeIndex {
     }
   }
   const models = new Map((graph.data?.models ?? []).map((model) => [model.name, model]))
-  const modelUses = new Map<string, Map<string, Set<ModelUseKind>>>()
-  for (const { from, model, kind } of graph.data?.uses ?? []) {
-    if (models.has(model)) {
-      const own = modelUses.get(from) ?? new Map<string, Set<ModelUseKind>>()
-      modelUses.set(from, own.set(model, (own.get(model) ?? new Set<ModelUseKind>()).add(kind)))
+  const modelUses = new Map<string, ModelUse[]>()
+  for (const use of graph.data?.uses ?? []) {
+    if (models.has(use.model)) {
+      push(modelUses, use.from, use)
     }
   }
   return { graph, nodes, uses, children, topLevel, everyday, pages: new Map(), models, modelUses, knownUses: new Map() }
@@ -387,7 +390,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
   const leadOf = (own: readonly string[]): string =>
     [...own].sort((a, b) => Number(worksItself(b)) - Number(worksItself(a)) || size(b) - size(a) || (a < b ? -1 : 1))[0]!
 
-  const processes: Process[] = []
+  const processes: Array<Omit<Process, 'asked'>> = []
   const rest: string[] = []
   const processOf = new Map<string, string>()
   for (const [root, own] of [...members].sort(([a], [b]) => (a < b ? -1 : 1))) {
@@ -433,7 +436,33 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
     const steps: Step[] = others.map((lead) => ({ lead, place: 'Screen', functions: [lead] }))
     processes.push({ key: 'rest', lead: others[0]!, starts: ['Screen'], steps, isRest: true })
   }
-  return { processes, ways: [...ways.values()], screen: [...around] }
+  const onPage = new Set([...around, ...processes.flatMap(({ steps }) => steps.flatMap(({ functions }) => functions))])
+  const askedBy = ({ key, steps }: Omit<Process, 'asked'>): Asked => {
+    const own = new Set(steps.flatMap(({ functions }) => functions))
+    const asked = new Map<string, Set<string>>()
+    for (const id of own) {
+      if (!index.modelUses.get(id)?.some(({ actions }) => actions)) {
+        continue
+      }
+      const actions = new Set<string>()
+      for (const from of onPage) {
+        const node = nodes.get(from)!
+        for (const use of from === id ? [] : (node.code?.uses ?? [])) {
+          const kind = use.to === id ? kindOf(nodes, node, use) : null
+          // All that lead to a process of its own ask that one. Any other handler is in each process that asks it.
+          if (kind === 'starts' ? isEntry(id) || key === id : kind === 'requests' && (isEntry(id) || own.has(from))) {
+            actions.add(use.text)
+          }
+        }
+      }
+      // Without an action, the text is the name of the handler, which then can do anything.
+      if (actions.size > 0 && !actions.has(nodes.get(id)!.label)) {
+        asked.set(id, actions)
+      }
+    }
+    return asked
+  }
+  return { processes: processes.map((process) => ({ ...process, asked: askedBy(process) })), ways: [...ways.values()], screen: [...around] }
 }
 
 /** A step begins where a process does, where it asks another place for something, and where that place answers. */
@@ -510,16 +539,23 @@ export function functionsBelow(index: CodeIndex, from: string, inside: ReadonlyS
   return [...seen]
 }
 
-/** Everyday code is on no map, so what it does with a model counts for the function that calls it. */
-function usesOf(index: CodeIndex, id: string): ModelKinds {
-  const known = index.knownUses.get(id)
+/**
+ * Everyday code is on no map, so what it does with a model counts for the function that calls it. With `asked`, a handler
+ * only counts for these actions.
+ */
+function usesOf(index: CodeIndex, id: string, asked?: ReadonlySet<string>): ModelKinds {
+  const known = asked ? undefined : index.knownUses.get(id)
   if (known) {
     return known
   }
   const found = new Map<string, Set<ModelUseKind>>()
   const seen = new Set([id])
   for (const own of seen) {
-    index.modelUses.get(own)?.forEach((kinds, model) => found.set(model, new Set([...(found.get(model) ?? []), ...kinds])))
+    for (const { model, kind, actions } of index.modelUses.get(own) ?? []) {
+      if (own !== id || !asked || !actions || actions.some((action) => asked.has(action))) {
+        found.set(model, (found.get(model) ?? new Set<ModelUseKind>()).add(kind))
+      }
+    }
     const node = index.nodes.get(own)
     for (const use of node?.code?.uses ?? []) {
       if (use.to !== null && index.everyday.has(use.to) && kindOf(index.nodes, node!, use) === 'calls') {
@@ -530,15 +566,17 @@ function usesOf(index: CodeIndex, id: string): ModelKinds {
       index.children.get(own)?.forEach((child) => seen.add(child))
     }
   }
-  index.knownUses.set(id, found)
+  if (!asked) {
+    index.knownUses.set(id, found)
+  }
   return found
 }
 
-/** What some functions do with models, by the name of the model. */
-export function modelsOf(index: CodeIndex, functions: readonly string[]): Array<[string, ReadonlySet<ModelUseKind>]> {
+/** What some functions do with models, by the name of the model. `asked` is what their process asks of its handlers. */
+export function modelsOf(index: CodeIndex, functions: readonly string[], asked?: Asked): Array<[string, ReadonlySet<ModelUseKind>]> {
   const found = new Map<string, Set<ModelUseKind>>()
   for (const id of functions) {
-    usesOf(index, id).forEach((kinds, model) => found.set(model, new Set([...(found.get(model) ?? []), ...kinds])))
+    usesOf(index, id, asked?.get(id)).forEach((kinds, model) => found.set(model, new Set([...(found.get(model) ?? []), ...kinds])))
   }
   return [...found].sort(([a], [b]) => (a < b ? -1 : 1))
 }
