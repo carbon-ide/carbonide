@@ -568,7 +568,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
         current.read ??= readPartsInBackground(current.source)
         await current.read
-        if (publishedParts === current) {
+        if (publishedParts === current && current.source.isStale?.()) {
+          // A file changed after the saved map was opened, so the map needs a full read as well.
+          if (graphSnapshot === snapshot) {
+            graphSnapshot = { ...snapshot, outdated: true }
+            // The full read can fail, and then the window has to know that its map is an old one.
+            send({ type: HOST_MESSAGE.event, event: { type: 'graph.updated', payload: graphSnapshot } })
+          }
+        } else if (publishedParts === current) {
           const parts = current.source.of(page)
           return parts && { root: snapshot.root, generation: snapshot.generation, hostId, parts }
         }

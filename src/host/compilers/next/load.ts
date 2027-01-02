@@ -42,7 +42,7 @@ export async function loadProject(
     if (saved) {
       // The text is read again only if someone needs a hash, so it does not stay in memory.
       const hashes = (): SourceHashes => createSourceHasher(saved.graph, atOnce(readFiles(root)).texts).hashes()
-      return saved.changed === 0 ? { ...saved, hashes, parts: partsOfSaved(root) } : saved
+      return saved.changed === 0 ? { ...saved, hashes, parts: partsOfSaved(root, prints) } : saved
     }
     const assembled = await inTurns(assembleSteps(read, report, memory), signal)
     return { ok: true, ...assembled, unreadable, files: prints, ...createSourceHasher(assembled.graph, texts) }
@@ -57,24 +57,32 @@ export async function loadProject(
   }
 }
 
-/** A saved map has no parts of its pages, so the first calls read and parse the code for them, one step each. */
-function partsOfSaved(root: string): PagePartsSource {
+/**
+ * A saved map has no parts of its pages, so the first calls read and parse the code for them, one step each. `mapPrints`
+ * tells what the map was made from. Parts of other code would not fit the map, so there are none then.
+ */
+function partsOfSaved(root: string, mapPrints: FilePrints): PagePartsSource {
   let parts: PagePartsSource | null = null
+  let isStale = false
   const steps = (function* () {
-    return (yield* assembleSteps(yield* readFiles(root))).parts
+    const read = yield* readFiles(root)
+    const { prints } = read
+    isStale = prints.size !== mapPrints.size || [...prints].some(([path, print]) => mapPrints.get(path) !== print)
+    return isStale ? null : (yield* assembleSteps(read)).parts
   })()
   return {
     readNext() {
-      if (!parts) {
+      if (!parts && !isStale) {
         const step = steps.next()
         if (!step.done) {
           return true
         }
         parts = step.value
       }
-      return parts.readNext()
+      return parts?.readNext() ?? false
     },
-    of: (page) => parts?.of(page) ?? null
+    of: (page) => parts?.of(page) ?? null,
+    isStale: () => isStale
   }
 }
 
