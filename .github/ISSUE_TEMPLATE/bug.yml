@@ -1,0 +1,54 @@
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Also say what you expected. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      description: If it also happens in the sample project, please say so.
+      placeholder: |
+        1. Open a project
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Windows
+        - Linux
+        - WSL
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: When you run from the code, `git rev-parse --short HEAD` shows the commit.
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Coding agent
+      description: Only if the bug is about one.
+      options:
+        - Claude
+        - Codex
+        - Cursor
+  - type: textarea
+    id: logs
+    attributes:
+      label: Messages from the console
+      description: Remove keys, tokens and private code first. Everyone can read this issue.
+      render: text

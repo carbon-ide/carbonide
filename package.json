@@ -2,7 +2,7 @@
   "name": "carbonide-app",
   "version": "0.1.0",
   "private": true,
-  "description": "TypeScript + Electron v1 shell for Carbonide",
+  "description": "A visual development environment for working with coding agents",
   "main": "./out/main/index.js",
   "author": "Carbonide",
   "license": "MIT",
