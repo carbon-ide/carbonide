@@ -38,6 +38,14 @@ describe('the projects that every editor opens', () => {
     expect(lines.at(-1)).toContain(MARKS.call)
   })
 
+  it('have the text of the definition where a list of references shows it too', () => {
+    const lines = readFileSync(join(small, 'lib/speed/target.ts'), 'utf8').split('\n')
+    const below = lines.findIndex((line) => line.includes(MARKS.definition)) - lines.findIndex((line) => line.includes(MARKS.call))
+    // Above the function, it would be shown next to the mouse. Zed shows two lines around each reference.
+    expect(below).toBeGreaterThan(0)
+    expect(below).toBeLessThanOrEqual(2)
+  })
+
   it('show the file without scrolling, also in Carbonide, which opens small folders', () => {
     for (const project of [small, medium]) {
       const nodes = fileTree(filesOf(project), new Map())

@@ -41,8 +41,9 @@ function markFiles({ file, start, end, call, definition }) {
         `export const answer = ${call}() // ${end}`
       ].join('\n')
     ],
-    // The comment is not above the function, because an editor shows that one next to the mouse.
-    [DEFINITION_FILE, `export function ${call}() {\n  return 42\n}\n// ${definition}\n`]
+    // The comment is not above the function, because an editor shows that one next to the mouse. It is right below the first
+    // line, because one more F12 there lists the references in Zed, with only two lines around each.
+    [DEFINITION_FILE, `export function ${call}() {\n  // ${definition}\n  return 42\n}\n`]
   ]
 }
 
