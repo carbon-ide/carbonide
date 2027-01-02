@@ -13,6 +13,8 @@ import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, plain, visit, type
 
 type Input = {
   structural: readonly Structural[]
+  /** What every address of the project begins with. Mostly empty. */
+  basePath: string
   files: readonly string[]
   sources: ReadonlyMap<string, string>
   nodes: readonly GraphNode[]
@@ -122,12 +124,13 @@ function methodsOf(call: ts.CallExpression, lookUp: LookUp, text: string): strin
 type Endpoint = { file: string; segments: string[] }
 
 /** The route handler that an address leads to. A fixed name wins over `[id]`, as in Next.js. */
-function endpointOf(parts: TextPart[], endpoints: readonly Endpoint[]): Endpoint | null {
+function endpointOf(parts: TextPart[], endpoints: readonly Endpoint[], basePath: string): Endpoint | null {
   const marked = parts.map((part) => part ?? '\0').join('')
-  const path = marked.split(/[?#]/)[0]!
-  if (!path.startsWith('/')) {
+  const whole = marked.split(/[?#]/)[0]!
+  if (!whole.startsWith(`${basePath}/`)) {
     return null
   }
+  const path = whole.slice(basePath.length)
   const find = (address: string): Endpoint | null => {
     const own = address.split('/').filter(Boolean)
     const fits = endpoints.flatMap((endpoint) => {
@@ -181,7 +184,7 @@ function entryOf(resource: ts.SourceFile, name: string): string | null {
   return ts.isPropertyAssignment(entry) && ts.isStringLiteralLike(entry.initializer) ? entry.initializer.text : null
 }
 
-export function readRemoteUses({ structural, files, sources, nodes, code, resolveFile, modelUses }: Input): RemoteUses {
+export function readRemoteUses({ structural, basePath, files, sources, nodes, code, resolveFile, modelUses }: Input): RemoteUses {
   const known = new Set(files)
   const { sourceOf, around, topLevel, lookUp } = code
 
@@ -224,7 +227,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       }
       const methods = methodsOf(node, lookUp, text)
       for (const parts of textsOf(address, lookUp)) {
-        const endpoint = endpointOf(parts, endpoints)
+        const endpoint = endpointOf(parts, endpoints, basePath)
         if (endpoint && PAGES_API.test(endpoint.file)) {
           // One function takes every method there, so it is the right one also when the method is not clear.
           const method = methods.length === 1 ? `${methods[0]} ` : ''

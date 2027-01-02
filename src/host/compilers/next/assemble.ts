@@ -6,10 +6,12 @@ import { createLinker } from '../../graph/links'
 import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
 import type { ParsedUse } from '../../graph/uses'
+import { createReader } from '../../graph/values'
 import type { LoadReport } from '../../load-log'
 import { atOnce, type Steps } from '../../turns'
 import type { LoadMemory, Remembered, RememberedOrigin } from '../memory'
 import type { FilePrints, PagePartsSource } from '../types'
+import { readNextConfig } from './config'
 import { applyNextGroups } from './groups'
 import { readData } from './models'
 import { readPageLinks } from './pageLinks'
@@ -387,8 +389,10 @@ function* assembleFrom(
   const sourceCode = createSourceCode(sourceTexts, graph.nodes, resolveFile)
   const data = readData({ sources: sourceTexts, nodes: graph.nodes, code: sourceCode })
   yield
+  const config = readNextConfig(files, createReader(sourceTexts, linker, resolveFile))
   const remote = readRemoteUses({
     structural,
+    basePath: config.basePath,
     files,
     sources: sourceTexts,
     nodes: graph.nodes,
@@ -420,8 +424,9 @@ function* assembleFrom(
     linker,
     resolveFile
   }
-  const { edges: pageLinks, gaps, flow, held, basePath } = yield* readPageLinks({
+  const { edges: pageLinks, gaps, flow, held } = yield* readPageLinks({
     ...code,
+    config,
     structural,
     files,
     imports: resolvedImports,
@@ -436,7 +441,7 @@ function* assembleFrom(
   graph.pageFlow = flow
 
   const idByPlace = new Map(functions.map(({ id, file, fun }) => [`${file}:${fun.start}`, id]))
-  const parts = createPageParts({ ...code, structural, nodes: graph.nodes, idByPlace, held, basePath })
+  const parts = createPageParts({ ...code, structural, nodes: graph.nodes, idByPlace, held, basePath: config.basePath })
   const grouped = applyNextGroups(graph)
   report('finish', grouped.nodes.length, grouped.nodes.length)
   return { graph: grouped, parts, parsed: parsedNow }

@@ -123,6 +123,14 @@ describe('requests to endpoints', () => {
     expect(waysOf(graphOf({ ...API, 'lib/call.ts': lines.reverse() }))).toEqual([])
   })
 
+  it('needs the base path of the project', () => {
+    const config = { 'next.config.js': ["module.exports = { basePath: '/shop' }"] }
+    const waysTo = (address: string): string[] =>
+      waysOf(graphOf({ ...API, ...config, 'lib/call.ts': [`export const call = () => fetch('${address}')`] }))
+    expect(waysTo('/shop/api/bikes')).toEqual(['call requests GET /api/bikes -> app/api/bikes/route.ts GET'])
+    expect(waysTo('/api/bikes')).toEqual([])
+  })
+
   it('looks a name up where it is used', () => {
     const lines = [
       "export function listBikes() { const url = '/api/bikes'; return fetch(url) }",

@@ -28,7 +28,7 @@ import type { Steps } from '../../turns'
 import type { Remembered, RememberedOrigin } from '../memory'
 import type { FilePrints } from '../types'
 import { createMatcher, type Destination } from './addresses'
-import { placeOf, readNextConfig, type Place } from './config'
+import { placeOf, type NextConfig, type Place } from './config'
 import {
   createElements,
   isHandler,
@@ -53,6 +53,7 @@ type Input = {
   linker: Linker
   /** The project file behind the text of an import, or null for a package. */
   resolveFile: (from: string, spec: string) => string | null
+  config: NextConfig
   /** The project files that each file imports. */
   imports: ReadonlyMap<string, readonly string[]>
   /** What an earlier read found. Null when nobody asks for it later. */
@@ -149,11 +150,9 @@ export function* readPageLinks(input: Input): Steps<{
   flow: PageFlow
   /** The links of each page. */
   held: Map<string, HeldLink[]>
-  basePath: string
 }> {
-  const { structural, files, sources, imports, report, before = null, prints = new Map(), remembered } = input
+  const { structural, files, sources, config, imports, report, before = null, prints = new Map(), remembered } = input
   const trees = createTrees()
-  const config = readNextConfig(files, createReader(sources, input.linker, input.resolveFile, trees))
   const match = createMatcher(structural, files, config.basePath)
 
   const edges: GraphEdge[] = []
@@ -423,8 +422,7 @@ export function* readPageLinks(input: Input): Steps<{
     edges,
     gaps,
     flow: readFlow({ structural, edges, checks, steps, menuLinks }),
-    held,
-    basePath: config.basePath
+    held
   }
 }
 
