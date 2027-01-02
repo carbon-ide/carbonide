@@ -221,9 +221,9 @@ export function actionsAt(node: ts.Node): string[] | null {
     }
     actionsLeftBefore(child, parent).forEach((action) => without.add(action))
     if (chooser && subjectOf(chooser) && actionSubject(chooser) === null) {
-      // The action can have another name here, so the code also counts for the texts of this check.
-      const texts: string[] | null = ts.isCaseClause(parent) ? actionsOfCase(parent) : [textOf(parent as ts.IfStatement)]
-      found = found && texts && [...new Set([...found, ...texts])].sort()
+      // The action can have another name here, so the code also counts for the texts of this check. A number or an enum adds none.
+      const texts: string[] = ts.isCaseClause(parent) ? (actionsOfCase(parent) ?? []) : [textOf(parent as ts.IfStatement)]
+      found = found && [...new Set([...found, ...texts])].sort()
     }
     if (outer) {
       const left = outer.filter((action) => !without.has(action))

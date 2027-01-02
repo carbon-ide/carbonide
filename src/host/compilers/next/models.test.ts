@@ -218,6 +218,10 @@ describe('the models of AWS Amplify', () => {
         'changes Ride for save, string',
         'reads Ride for list, string'
       ])
+      // A number or an enum is no name of an action.
+      for (const check of ['  switch (event.version) { case 2:', '  switch (event.entity) { case Entity.Ride:']) {
+        expect(inHandler(check, ...cases, '  }')).toEqual(['changes Ride for save', 'reads Ride for list'])
+      }
     })
   })
 
