@@ -1,7 +1,7 @@
 import { posix } from 'node:path'
 import * as ts from 'typescript'
 import type { GraphNode, ModelUse, NodeUse } from '../../../shared/graph'
-import { actionsAt } from './models'
+import { actionsAt, isOtherSubject } from './models'
 import type { Structural } from './routes'
 import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, visit, type CodeNode, type SourceCode } from './sourceCode'
 
@@ -342,6 +342,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       const own = new Set<ts.Node>()
       /** Calls inside the case that only run for other actions. They say nothing about this one. */
       const skipped = new Set<ts.Node>()
+      const isUnclear = isOtherSubject(all, action)
       let hasCase = false
       /** Whether the case sends a command or uses a model itself, next to what it calls. */
       let worksHere = false
@@ -352,7 +353,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
         visit(node, (child) => {
           if (ts.isCallExpression(child)) {
             const actions = actionsAt(child)
-            const isOther = actions !== null && !actions.includes(action)
+            const isOther = !isUnclear && actions !== null && !actions.includes(action)
             ;(isOther ? skipped : own).add(child)
           }
           worksHere ||= ts.isNewExpression(child)
@@ -449,8 +450,9 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
           const found = forAction(handler, action)
           if (found) {
             for (const to of found) {
-              // Another handler has cases of its own. Without one for this action, it is asked for everything.
-              const isWhole = to.label === 'handler' && forAction(to, action) === null
+              // Another handler has cases of its own. Without one for this action, it is asked for everything. The same when
+              // the case looks at another name, because the actions of its models are then about something else.
+              const isWhole = to.label === 'handler' && (forAction(to, action) === null || isOtherSubject(functionNodeAt(to), action))
               add(from, kind, isWhole ? to.label : action, at, to)
             }
           } else {

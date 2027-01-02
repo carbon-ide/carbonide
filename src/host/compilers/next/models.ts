@@ -138,6 +138,25 @@ function actionSubject(node: ts.Node): string | null {
 /** The text that an `if` from `subjectOf` compares with. */
 const textOf = (node: ts.IfStatement): string => ((node.expression as ts.BinaryExpression).right as ts.StringLiteralLike).text
 
+/**
+ * Whether a handler checks something that is called like an action, but never for this one. A case for it then looks at
+ * another name, and what `actionsAt` finds is about something else.
+ */
+export function isOtherSubject(handler: ts.Node, action: string): boolean {
+  let hasSubject = false
+  let isNamed = false
+  visit(handler, (node) => {
+    if (actionSubject(node) === null) {
+      return
+    }
+    hasSubject = true
+    isNamed ||= ts.isSwitchStatement(node)
+      ? node.caseBlock.clauses.some((clause) => ts.isCaseClause(clause) && nameOf(clause.expression) === action)
+      : textOf(node as ts.IfStatement) === action
+  })
+  return hasSubject && !isNamed
+}
+
 /** Whether the code never goes on after this statement. */
 function leaves(last: ts.Statement | undefined): boolean {
   if (!last) {

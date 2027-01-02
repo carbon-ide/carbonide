@@ -313,6 +313,34 @@ describe('cloud functions and queues of AWS Amplify', () => {
     expect(waysWith(`${isAdd} return insertRide(event.ride)`, 'await replaceRide(event.ride)')).toEqual(ways)
   })
 
+  it('takes no `if` about something else for the action when the action has another name', () => {
+    const file = 'amplify/functions/data/handler.ts'
+    const waysWith = (...code: string[]): string[] =>
+      waysOf(
+        graphOf({
+          ...AMPLIFY,
+          [file]: [
+            'export const handler = async (event) => {',
+            '  const { action: name, bike } = event',
+            ...code,
+            '}',
+            'async function storeBattery(battery) {}'
+          ],
+          'lib/data.ts': [...AMPLIFY['lib/data.ts'].slice(0, 3), "export async function add() { return invoke({ action: 'addBike' }) }"]
+        })
+      )
+    const isElectric = "  if (bike.type === 'electric') {"
+    const create = ['  switch (name) {', "    case 'addBike': return client.models.Bike.create(bike)", '  }']
+    expect(waysWith(isElectric, '    await client.models.Battery.create(bike.battery)', '  }', ...create)).toEqual([
+      `add requests handler -> ${file} handler`
+    ])
+    // Without such an `if`, nothing in the handler has the wrong action.
+    expect(waysWith(...create)).toEqual([`add requests addBike -> ${file} handler`])
+    expect(waysWith(isElectric, '  switch (name) {', "    case 'addBike': return storeBattery(bike.battery)", '  }', '  }')).toEqual([
+      `add requests addBike -> ${file} storeBattery`
+    ])
+  })
+
   it('asks a handler that another one calls for everything when it has no case for the action', () => {
     const waysWith = (type: string): string[] =>
       waysOf(
