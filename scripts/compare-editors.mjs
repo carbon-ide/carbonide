@@ -152,10 +152,13 @@ ${editor.name} opens now with a new profile. Please do this once:
      The editor may have to download a language server for that.
   4. Close both files, and quit ${editor.name} with Cmd+Q. This script goes on then.`)
     const app = launch(editor, other)
-    await app.ended
+    const end = await app.ended
     await wait(1000)
     stopNow(app.of)
     current = null
+    if (end instanceof Error) {
+      throw new Error(`${editor.name} could not be started: ${end.message}`)
+    }
   }
   copyProfile(live, saved)
   writeFileSync(note, editor.version)
