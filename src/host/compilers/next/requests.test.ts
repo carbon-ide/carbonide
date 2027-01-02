@@ -298,7 +298,8 @@ describe('cloud functions and queues of AWS Amplify', () => {
             '  }',
             '}',
             'async function insertRide(ride) {}',
-            'async function replaceRide(ride) {}'
+            'async function replaceRide(ride) {}',
+            'async function deleteRide(ride) {}'
           ],
           'lib/data.ts': [
             ...AMPLIFY['lib/data.ts'].slice(0, 3),
@@ -311,6 +312,11 @@ describe('cloud functions and queues of AWS Amplify', () => {
     const isAdd = "if (event.action === 'addRide')"
     expect(waysWith(`${isAdd} {`, 'await insertRide(event.ride)', '} else {', 'await replaceRide(event.ride)', '}')).toEqual(ways)
     expect(waysWith(`${isAdd} return insertRide(event.ride)`, 'await replaceRide(event.ride)')).toEqual(ways)
+    // What comes after an `else if` that returns is only for the actions that are left.
+    const isSave = "else if (event.action === 'saveRide')"
+    expect(
+      waysWith("case 'removeRide':", `${isAdd} { return insertRide(event.ride) }`, `${isSave} { return replaceRide(event.ride) }`, 'await deleteRide(event.ride)')
+    ).toEqual(ways)
     // What the handler does itself for one action is no step of the other one.
     for (const work of ['client.models.Notification.create(event.ride)', 'client.send(new PutCommand(event.ride))']) {
       expect(waysWith('await replaceRide(event.ride)', `${isAdd} await ${work}`)).toEqual([
