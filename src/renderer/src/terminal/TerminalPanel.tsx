@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef,useState, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type RefObject } from 'react'
 import { Button, Dialog, EmptyState, IconButton, SearchField } from '../ui'
 import { CloseIcon, PencilIcon } from '../ui/icons/Icon'
 import { SCREEN_CLASS } from './keys'
@@ -41,19 +41,17 @@ function ScreenView({ entry, shown }: { entry: TerminalEntry; shown: boolean }):
 
 function TerminalFind({
   screen,
-  asked,
+  field,
   found,
   onClose
 }: {
   screen: TerminalScreen
-  /** Goes up each time the field should get the keyboard. */
-  asked: number
+  /** The panel gives the keyboard to the input in here. */
+  field: RefObject<HTMLDivElement | null>
   found: FindResult | null
   onClose: () => void
 }): ReactElement {
   const [query, setQuery] = useState('')
-  const field = useRef<HTMLDivElement>(null)
-  useEffect(() => field.current?.querySelector('input')?.focus(), [asked])
   useEffect(() => () => screen.endFind(), [screen])
   const count = found?.count ?? 0
 
@@ -211,6 +209,15 @@ export function TerminalPanel({
     }
   }, [focusAsked, screen])
 
+  // The search starts again in each terminal. This comes after the screen, because an open search keeps the keyboard.
+  const findField = useRef<HTMLDivElement>(null)
+  const searchedId = terminals.finding ? active?.id : undefined
+  useLayoutEffect(() => {
+    if (searchedId !== undefined) {
+      findField.current?.querySelector('input')?.focus()
+    }
+  }, [searchedId, terminals.findAsked])
+
   const selectionButtons = active?.selected ? (
     <>
       <Button size="small" kind="ghost" onClick={active.screen.copy}>
@@ -285,7 +292,7 @@ export function TerminalPanel({
           <TerminalFind
             key={active.id}
             screen={active.screen}
-            asked={terminals.findAsked}
+            field={findField}
             found={terminals.found}
             onClose={() => {
               terminals.setFinding(false)
