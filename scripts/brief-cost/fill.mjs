@@ -1,7 +1,7 @@
 // Fills all briefs of a project with Ask agent, as a user would: the host of the app runs, the requests are the ones of the
 // map, all of them go to one chat, and the edits are accepted at the end.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync } from 'node:fs'
+import { copyFileSync, lstatSync, mkdirSync, readlinkSync, symlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DENIED, permits } from './permit.mjs'
 import { addTokens } from './usage.mjs'
@@ -19,15 +19,29 @@ const git = (cwd, ...args) =>
     maxBuffer: 64 * 1024 * 1024
   })
 
-/** Copies what git tracks to a repository of its own, without briefs. Gives the commit and the number of code files. */
+/**
+ * The briefs and skills of the project itself. The app keeps skills that have its version, so a script of the project
+ * would run in the place of the one of the app. A link can stand for one of the folders.
+ */
+const LEFT_OUT = /^\.carbon(?:$|\/(?:briefs|skills)(?:\/|$))/i
+
+/** Copies what git tracks to a repository of its own, without briefs and skills of Carbonide. Gives the commit and the number of code files. */
 export function copyProject(from, to) {
   if (git(from, 'status', '--porcelain', '--', '.').trim()) {
     throw new Error(`${from} has changes that are not committed, so no commit says what is measured.`)
   }
-  const files = git(from, 'ls-files', '-z').split('\0').filter((file) => file && !file.startsWith('.carbon/briefs/'))
+  const files = git(from, 'ls-files', '-z').split('\0').filter((file) => file && !LEFT_OUT.test(file))
   for (const file of files) {
-    mkdirSync(dirname(join(to, file)), { recursive: true })
-    copyFileSync(join(from, file), join(to, file))
+    const [source, target] = [join(from, file), join(to, file)]
+    const info = lstatSync(source)
+    mkdirSync(dirname(target), { recursive: true })
+    if (info.isSymbolicLink()) {
+      symlinkSync(readlinkSync(source), target)
+    } else if (info.isDirectory()) {
+      throw new Error(`${file} is a submodule, and those cannot be copied.`)
+    } else {
+      copyFileSync(source, target)
+    }
   }
   git(to, 'init', '-q', '-b', 'main')
   git(to, 'add', '-A', '-f')

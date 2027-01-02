@@ -133,6 +133,6 @@ This starts real agents and uses the plans that are signed in. It never signs in
 
 No new run starts once the Claude runs in the file cost $60 (`--budget`), or after a usage limit. A run that has started is finished.
 
-Each run works like a user: a copy without `.carbon/briefs`, the brief skills added, the requests of **Ask agent** for the whole map, one chat until nothing is missing, and then **Accept**. In the place of the user, `scripts/brief-cost/permit.mjs` allows reading in the project and the temporary folder, drafts in the temporary folder and the brief script, and denies the rest. The results list what was denied.
+Each run works like a user: a copy without `.carbon/briefs` and `.carbon/skills`, the brief skills of the app added, the requests of **Ask agent** for the whole map, one chat until nothing is missing, and then **Accept**. In the place of the user, `scripts/brief-cost/permit.mjs` allows reading in the project and the temporary folder, drafts in the temporary folder and the brief script, and denies the rest. The results list what was denied.
 
 **Measure only projects that you trust.** The rules look at the text of a command. They are not a sandbox, so a project that wants to mislead the agent could still get it to read a private file, for example through a list of file names.
