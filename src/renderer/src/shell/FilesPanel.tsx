@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { MAX_CATALOG_FILES, type ChatCatalog } from '../../../shared/chat'
-import type { CarbonideApi } from '../../../shared/ipc'
+import type { CarbonideApi, GraphSnapshot } from '../../../shared/ipc'
 import { Tree, type TreeNode } from '../ui'
 import {
   changeText,
@@ -22,7 +22,7 @@ import {
   type Listing
 } from './folderPages'
 
-type FilesPanelApi = Pick<CarbonideApi, 'chat' | 'project' | 'graph'>
+type FilesPanelApi = Pick<CarbonideApi, 'chat' | 'project'>
 
 function listingOf({ files, partial = [], unreadable = [] }: ChatCatalog, before: Listing | null): Listing {
   const kept = (before?.files ?? []).filter((path) =>
@@ -38,10 +38,12 @@ function listingOf({ files, partial = [], unreadable = [] }: ChatCatalog, before
 function useProjectFiles(
   api: FilesPanelApi | undefined,
   root: string,
+  map: GraphSnapshot | null,
   visible: boolean
 ): { listing: Listing | null; failed: boolean } {
   const [listing, setListing] = useState<Listing | null>(null)
   const [failed, setFailed] = useState(false)
+  const readAgain = useRef<(() => void) | null>(null)
   useEffect(() => {
     if (!api || !visible) {
       return
@@ -78,16 +80,23 @@ function useProjectFiles(
     }
     const update = (): void => void read()
     update()
+    readAgain.current = update
     const stopChanged = api.project.onChanged(update)
-    const stopGraph = api.graph.onUpdated(update)
     window.addEventListener('focus', update)
     return () => {
       stopped = true
+      readAgain.current = null
       stopChanged()
-      stopGraph()
       window.removeEventListener('focus', update)
     }
   }, [api, root, visible])
+  const shownMap = useRef(map)
+  useEffect(() => {
+    if (shownMap.current !== map) {
+      shownMap.current = map
+      readAgain.current?.()
+    }
+  }, [map])
   return { listing, failed }
 }
 
@@ -139,12 +148,15 @@ function treeNodes(
 export function FilesPanel({
   api,
   root,
+  map,
   changes,
   visible,
   onOpen
 }: {
   api: FilesPanelApi | undefined
   root: string
+  /** A new one says that files changed. A listener here would get its own copy, which takes long for a large map. */
+  map: GraphSnapshot | null
   /** The files with a change to review, by path. */
   changes: FileChanges
   /** A list that nobody sees is not read. */
@@ -152,7 +164,7 @@ export function FilesPanel({
   /** Opens a file, in the version of the run that its row stands for. */
   onOpen: (path: string, runId?: string) => void
 }): ReactElement {
-  const { listing, failed } = useProjectFiles(api, root, visible)
+  const { listing, failed } = useProjectFiles(api, root, map, visible)
   /** The folders that are too deep or too large for the list are read when they are opened. */
   const [pages, setPages] = useState<ReadonlyMap<string, FolderPage>>(new Map())
   const [limits, setLimits] = useState<ReadonlyMap<string, number>>(new Map())

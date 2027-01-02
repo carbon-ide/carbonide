@@ -1,6 +1,7 @@
 import type { Graph, PageParts } from '../../shared/graph'
 import type { LoadReport } from '../load-log'
 import type { SourceHashes } from '../graph/sourceHash'
+import type { LoadMemory, Remembered } from './memory'
 
 export const DETECT_CODE = {
   missingPackageJson: 'missing-package-json',
@@ -20,6 +21,8 @@ export type PagePartsSource = {
   readNext: () => boolean
   /** The parts of a page, once all pages are read. Null when there is no such page. */
   of: (page: string) => PageParts | null
+  /** For a saved map: whether the code changed before its parts were read. Then it has no parts, and the map is old. */
+  isStale?: () => boolean
 }
 
 /**
@@ -43,11 +46,23 @@ export type LoadedMap = {
   parts?: PagePartsSource
   /** What the map was made from. Without it, the map is not saved. */
   files?: FilePrints
+  /** What the next read can use again. It is saved with the map. */
+  remembered?: Remembered
+  /** How many code files were parsed. For the other ones, the earlier result was used. */
+  parsed?: number
   /** For a saved map, how many files are different now. With 0 it is the same map that a full read gives. */
   changed?: number
 }
 
-export type LoadResult = LoadedMap | { ok: false; error: string; code?: DetectCode }
+/** `isStopped` says that the signal ended the load, so nothing is wrong with the project. */
+export type LoadResult = LoadedMap | { ok: false; error: string; code?: DetectCode; isStopped?: true }
+
+export type LoadOptions = {
+  /** Keeps what the next load of the same project can use again. */
+  memory?: LoadMemory
+  /** Ends the load, because a newer one takes its place or the project was closed. */
+  signal?: AbortSignal
+}
 
 /** Gives a saved map for the files that were just read, or null when they have to be parsed. */
 export type ReuseMap = (files: FilePrints) => LoadedMap | null
@@ -55,5 +70,5 @@ export type ReuseMap = (files: FilePrints) => LoadedMap | null
 export interface GraphCompiler {
   id: string
   detect(root: string): Promise<DetectResult>
-  load(root: string, report?: LoadReport, reuse?: ReuseMap): Promise<LoadResult>
+  load(root: string, report?: LoadReport, reuse?: ReuseMap, options?: LoadOptions): Promise<LoadResult>
 }

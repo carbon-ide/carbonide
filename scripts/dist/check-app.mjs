@@ -2,13 +2,15 @@
 /**
  * `npm run dist:check`: opens the packaged app, not the code, and uses it like a new user on a computer without agents.
  * Without arguments it takes what `npm run dist` made. Any other program, such as an installed one, can be named.
+ * With `--large` it opens a large project instead, and says how long the window stood still.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { RELEASE_FOLDER } from './config.mjs'
+import { makeLargeProject } from '../large-project.mjs'
+import { RELEASE_FOLDER, SAMPLE_FOLDER } from './config.mjs'
 import { connect, until } from './devtools.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -18,6 +20,8 @@ const isMac = process.platform === 'darwin'
 const PROGRAM = 'carbonide-check'
 const PROGRAM_SAYS = 'found-through-the-shell'
 const TESTS_SAY = 'the sample tests ran'
+/** The pages that the map of the sample must show. The file is written by hand. */
+const SAMPLE_PAGES = JSON.parse(readFileSync(join(root, `${SAMPLE_FOLDER}.expected.json`), 'utf8')).pages.map(({ page }) => page).sort()
 /** What an app needs to reach the screen. Anything else of this computer, such as a key of an agent, stays out. */
 const SCREEN = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'TMPDIR', 'LANG']
 const AGENT = /^(?:claude|codex|cursor|agent)(?:\.(?:exe|cmd|ps1))?$/i
@@ -193,12 +197,18 @@ async function checkApp(program) {
     done('the missing agents show as not added')
 
     await until('the sample project', () => window.run(buttonNamed, 'Try the sample project'))
-    const cards = await until('the map', () => window.run(() => document.querySelectorAll('.react-flow__node').length))
-    const sample = join(user.projects, 'mini-next')
+    const pages = await until('the pages on the map', () => window.run(() => {
+      const addresses = [...document.querySelectorAll('.page-card__head')].map((head) => head.title)
+      return addresses.length > 0 ? addresses.sort() : null
+    }))
+    if (pages.join('\n') !== SAMPLE_PAGES.join('\n')) {
+      throw new Error(`The map shows the pages ${pages.join(', ')}, but the sample has ${SAMPLE_PAGES.join(', ')}.`)
+    }
+    const sample = join(user.projects, basename(SAMPLE_FOLDER))
     if (!existsSync(join(sample, 'package.json'))) {
       throw new Error(`The sample project was not copied to ${sample}.`)
     }
-    done(`the sample project opens on the map, with ${cards} cards`)
+    done(`the sample project opens on the map, with all of its ${pages.length} pages`)
 
     // The app offers its files for agents in a new project.
     await until('the question about the brief skills', () => window.run(buttonNamed, 'Not now'))
@@ -291,11 +301,66 @@ async function checkApp(program) {
   }
 }
 
+/**
+ * Opens a made-up project with about 1,600 code files and changes one of them. Says how long the window stood still from
+ * then until three seconds after each map, so the drawing counts too.
+ */
+async function checkLarge(program) {
+  const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'carbonide-check-')))
+  const user = newUser(folder)
+  const project = await makeLargeProject(join(user.projects, 'large'))
+  mkdirSync(user.data, { recursive: true })
+  writeFileSync(join(user.data, 'carbonide-state.json'), JSON.stringify({ recentProjects: [project] }))
+  const app = start(program, user)
+  const measure = async (window, what, begin, line) => {
+    await window.run(() => {
+      window.checkWaits = []
+      let last = performance.now()
+      const beat = () => {
+        const now = performance.now()
+        window.checkWaits.push(now - last)
+        last = now
+      }
+      window.checkTimer = setInterval(beat, 5)
+    })
+    const before = app.output().length
+    await begin()
+    await until(what, () => app.output().slice(before).includes(line), 120_000)
+    await new Promise((next) => setTimeout(next, 3000))
+    const waits = await window.run(() => {
+      clearInterval(window.checkTimer)
+      return window.checkWaits.filter((ms) => ms > 50).map(Math.round)
+    })
+    console.log(`  ok  ${what}. The window stood still for at most ${Math.max(0, ...waits)} ms (each time over 50 ms: ${waits.join(', ') || 'none'})`)
+  }
+  try {
+    const window = await app.window()
+    await until('the recent project', () => window.run(() => document.querySelector('button.start-recent') !== null))
+    await new Promise((next) => setTimeout(next, 2000))
+    await measure(window, 'the large project opens', () => window.run(() => document.querySelector('button.start-recent').click()), 'Shown in the window')
+    const page = join(project, 'app/page.tsx')
+    await measure(window, 'the map changes with a file', () => writeFileSync(page, `${readFileSync(page, 'utf8')}\n// Changed\n`), 'Read large again')
+    if (/The thread that reads the code/.test(app.output())) {
+      throw new Error('The thread that reads the code failed.')
+    }
+    await app.quit(window)
+    console.log(app.output().split('\n').filter((line) => /^\[(?:map|memory)\]/.test(line)).map((line) => `      ${line}`).join('\n'))
+  } catch (error) {
+    console.error(`\nThe app printed:\n${app.output().slice(-4000)}\n`)
+    throw error
+  } finally {
+    app.kill()
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+  }
+}
+
 try {
-  const named = process.argv.slice(2).map((path) => resolve(path))
+  const LARGE = '--large'
+  const args = process.argv.slice(2)
+  const named = args.filter((arg) => arg !== LARGE).map((path) => resolve(path))
   for (const program of named.length > 0 ? named : builtApps()) {
     console.log(`Checking ${program}`)
-    await checkApp(program)
+    await (args.includes(LARGE) ? checkLarge(program) : checkApp(program))
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error)

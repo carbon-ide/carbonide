@@ -7,7 +7,9 @@ import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
 import type { ParsedUse } from '../../graph/uses'
 import type { LoadReport } from '../../load-log'
-import type { PagePartsSource } from '../types'
+import { atOnce, type Steps } from '../../turns'
+import type { LoadMemory, Remembered, RememberedOrigin } from '../memory'
+import type { FilePrints, PagePartsSource } from '../types'
 import { applyNextGroups } from './groups'
 import { readData } from './models'
 import { readPageLinks } from './pageLinks'
@@ -27,6 +29,14 @@ export function assemble(...input: Parameters<typeof assembleProject>): Graph {
   return assembleProject(...input).graph
 }
 
+type Assembled = {
+  graph: Graph
+  parts: PagePartsSource
+  /** How many files were parsed. */
+  parsed: number
+  remembered: Remembered
+}
+
 /** The graph, and what reads the parts of its pages afterwards. */
 export function assembleProject(
   files: string[],
@@ -34,16 +44,79 @@ export function assembleProject(
   tsconfig: string,
   texts: Array<[string, string]> = sources,
   report: LoadReport = () => undefined
-): { graph: Graph; parts: PagePartsSource } {
+): Assembled {
+  return atOnce(assembleSteps({ files, sources, texts, tsconfig }, report))
+}
+
+type AssembleInput = {
+  files: string[]
+  sources: Array<[string, string]>
+  texts: Array<[string, string]>
+  tsconfig: string
+  /** Only needed with a memory. */
+  prints?: FilePrints
+}
+
+type Next = { files: Map<string, { print: string; parsed: ParsedFile }>; origins: Map<string, RememberedOrigin> }
+
+/**
+ * Like `assembleProject`, with a pause after each step. With a memory, it uses what earlier reads found out about code that
+ * did not change. The result is the same as without.
+ */
+export function* assembleSteps(
+  input: AssembleInput,
+  report: LoadReport = () => undefined,
+  memory?: LoadMemory
+): Steps<Assembled> {
+  const before = memory?.get() ?? null
+  const next: Next = { files: new Map(), origins: new Map() }
+  let isDone = false
+  try {
+    const assembled = yield* assembleFrom(input, report, before, next)
+    isDone = true
+    memory?.set(next)
+    return { ...assembled, remembered: next }
+  } finally {
+    if (!isDone && before) {
+      // A read that was stopped still found out something. The next one that ends leaves out what is gone.
+      memory?.set({
+        files: new Map([...before.files, ...next.files]),
+        origins: new Map([...before.origins, ...next.origins])
+      })
+    }
+  }
+}
+
+function* assembleFrom(
+  { files, sources, texts, tsconfig, prints = new Map() }: AssembleInput,
+  report: LoadReport,
+  before: Remembered | null,
+  next: Next
+): Steps<Omit<Assembled, 'remembered'>> {
   const known = new Set(files)
   const aliases = loadAliases(tsconfig)
   const textByPath = new Map(texts)
-  const parsed = sources.map(([path, source], index) => {
+  const parsed: ParsedFile[] = []
+  let parsedNow = 0
+  for (const [index, [path, source]] of sources.entries()) {
     if (index > 0) {
       report('parse', index, sources.length)
     }
-    return parseFile(path, source)
-  })
+    const print = prints.get(path)
+    const kept = before?.files.get(path)
+    if (kept && kept.print === print) {
+      parsed.push(kept.parsed)
+      next.files.set(path, kept)
+      continue
+    }
+    const file = parseFile(path, source)
+    parsed.push(file)
+    parsedNow += 1
+    if (before && print !== undefined) {
+      next.files.set(path, { print, parsed: file })
+    }
+    yield
+  }
   report('parse', sources.length, sources.length)
   const parsedByPath = new Map(parsed.map((file) => [file.path, file]))
 
@@ -193,6 +266,7 @@ export function assembleProject(
     }
   }
 
+  yield
   const functions: PlacedFn[] = []
   /** The ids of the functions of each file, in the order of `ParsedFile.functions`. */
   const idsByFile = new Map<string, string[]>()
@@ -249,6 +323,7 @@ export function assembleProject(
     }
   }
 
+  yield
   const linker = createLinker(parsed, (from, spec) => fileBySpec.get(from)?.get(spec) ?? null)
   const { link } = linker
   const useOf = (file: string, { kind, text, line, target }: ParsedUse): NodeUse => {
@@ -305,11 +380,13 @@ export function assembleProject(
         useEdges.push({ kind, from: id, to, label: '' })
       }
     }
+    yield
   }
   const sourceTexts = new Map(sources)
   const sourceCode = createSourceCode(sourceTexts, graph.nodes)
   const resolveFile = (from: string, spec: string): string | null => resolveImport(from, spec, aliases, known)
   const data = readData({ sources: sourceTexts, nodes: graph.nodes, code: sourceCode, resolveFile })
+  yield
   const remote = readRemoteUses({
     structural,
     files,
@@ -319,6 +396,7 @@ export function assembleProject(
     resolveFile,
     modelUses: data.uses
   })
+  yield
   for (const own of [...data.uses, ...(data.calls ?? [])]) {
     const added = remote.unclear.get(own.from)
     if (own.actions && added) {
@@ -342,13 +420,17 @@ export function assembleProject(
     linker,
     resolveFile
   }
-  const { edges: pageLinks, gaps, flow, held, basePath } = readPageLinks({
+  const { edges: pageLinks, gaps, flow, held, basePath } = yield* readPageLinks({
     ...code,
     structural,
     files,
     imports: resolvedImports,
+    before,
+    prints,
+    remembered: next.origins,
     report
   })
+  yield
   graph.edges.push(...pageLinks)
   graph.linkGaps = gaps
   graph.pageFlow = flow
@@ -357,7 +439,7 @@ export function assembleProject(
   const parts = createPageParts({ ...code, structural, nodes: graph.nodes, idByPlace, held, basePath })
   const grouped = applyNextGroups(graph)
   report('finish', grouped.nodes.length, grouped.nodes.length)
-  return { graph: grouped, parts }
+  return { graph: grouped, parts, parsed: parsedNow }
 }
 
 function moduleNode(file: ParsedFile): GraphNode {

@@ -59,6 +59,7 @@ describe('the head of a card', () => {
     ['export function save(order: Order, custo...', 'save', '(order, custo, …)'],
     ['export const limit = 4', 'limit', ''],
     ['export function port(host: string) {}', 'port', '(host)'],
+    ['export function 𝒳run(no: string) {} function run(yes: string) {}', 'run', '(yes)'],
     ['export const $ = (query: string) => query', '$', '(query)'],
     ['export function wrap(end = ")", start = \'(\', text = `}`) {}', 'wrap', '(end, start, text)'],
     ['export function join(mark = "\\"),", list: string[]) {}', 'join', '(mark, list)'],

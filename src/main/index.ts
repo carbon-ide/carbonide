@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
 import harnessChildPath from '../host/adapters/harness-child?modulePath'
+import mapThreadPath from '../host/map-thread?modulePath'
 import { IPC_CHANNELS } from '../shared/ipc'
 import {
   APP_NAME,
@@ -14,6 +15,7 @@ import {
   shouldQuitOnAllWindowsClosed
 } from '../shared/shell'
 import { HOST_TAG, processTree } from '../host/process-tree'
+import sample from '../shared/sample.json'
 import { FRAME_SCHEME } from '../shared/visual'
 import { AGENTS_DIR } from '../host/agent-folder'
 import { agentsFolder, createAgents } from './agents'
@@ -155,8 +157,9 @@ const host = createHostRuntime({
     hostProcess = forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
       CARBONIDE_HARNESS_CHILD: harnessChildPath,
+      CARBONIDE_MAP_THREAD: mapThreadPath,
       CARBONIDE_MAPS_DIR: join(app.getPath('userData'), 'maps'),
-      CARBONIDE_MAPS_VERSION: mapsVersion(app.getVersion(), hostModulePath),
+      CARBONIDE_MAPS_VERSION: mapsVersion(app.getVersion(), mapThreadPath),
       [AGENTS_DIR]: agentsFolder(app.getPath('userData')),
       [HOST_TAG]: tag
     })
@@ -379,7 +382,7 @@ void ready.then(() => {
   const newProjects = createNewProjects({
     userDataDir,
     home: app.getPath('home'),
-    samplePath: join(app.getAppPath(), 'fixtures/bike-depot')
+    samplePath: join(app.getAppPath(), sample.folder)
   })
   cancelNewProject = newProjects.cancel
   const context: IpcContext = {

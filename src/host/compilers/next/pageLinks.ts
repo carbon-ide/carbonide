@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import * as ts from 'typescript'
 import type { GraphEdge, LinkCode, LinkGaps, LinkKind, OpenLink, PageFlow } from '../../../shared/graph'
 import { isCode } from '../../graph/discover'
@@ -6,6 +7,7 @@ import { unwrap } from '../../graph/uses'
 import {
   contains,
   createReader,
+  createTrees,
   fixedText,
   functionsIn,
   given,
@@ -22,6 +24,9 @@ import {
   type Value
 } from '../../graph/values'
 import type { LoadReport } from '../../load-log'
+import type { Steps } from '../../turns'
+import type { Remembered, RememberedOrigin } from '../memory'
+import type { FilePrints } from '../types'
 import { createMatcher, type Destination } from './addresses'
 import { placeOf, readNextConfig, type Place } from './config'
 import {
@@ -38,6 +43,7 @@ import { pagesBelow, readFlow, type Check, type MenuLink, type Step } from './fl
 import { createGuards, eitherWhen, UNCLEAR, unreadPathOf, whenOf, type Guard, type When } from './guards'
 import { readMatcher, requestArguments } from './middleware'
 import { addressesOfPage, samplesOf } from './paths'
+import { createQuestions, type Asked } from './questions'
 import type { Structural } from './routes'
 
 type Input = {
@@ -49,6 +55,12 @@ type Input = {
   resolveFile: (from: string, spec: string) => string | null
   /** The project files that each file imports. */
   imports: ReadonlyMap<string, readonly string[]>
+  /** What an earlier read found. Null when nobody asks for it later. */
+  before?: Remembered | null
+  /** The hash of the text of each file. It is only needed with `before`. */
+  prints?: FilePrints
+  /** Gets what the next read can use again, as soon as it is there. */
+  remembered?: Map<string, RememberedOrigin>
   report?: LoadReport
 }
 
@@ -78,6 +90,29 @@ export function placeKey(node: ts.Node): string {
 
 type Found = (link: LinkCode & { label: string }, address: TextPart[] | null, around: Around) => void
 
+/**
+ * A link as the code has it, before anything is known about where it leads. That depends on all pages and on the config, so
+ * it is worked out again each time.
+ */
+type ReadLink = {
+  link: LinkCode & { label: string }
+  address: TextPart[] | null
+  when: When
+  isStarted: boolean
+  region: Region
+  /** See `placeKey`. */
+  holder: string | null
+  /** In `middleware`, a check of the open address that cannot be read. */
+  unread: Place | null
+}
+
+/** What `middleware` does: for an unknown address, and for the addresses of each page that it clearly runs for. */
+type ReadMiddleware =
+  | { links: ReadLink[] }
+  /** The `matcher` cannot be read, so nothing is known about the pages. */
+  | { matcher: Place }
+  | { page: string; byAddress: ReadLink[][] }
+
 /** A function that Next.js runs. `isData` is set for the ones such as `getServerSideProps`. */
 type Root = { fn: FunctionValue; args: Value[] | null; isData: boolean }
 
@@ -104,18 +139,21 @@ const MAX_CALLS = 1000
 /**
  * Reads which page leads to which. Each page, layout and other file that Next.js shows is followed through the components
  * that it shows and the functions that they run, so a link belongs to all of the pages that have it.
+ *
+ * Each of these files is read with its own reader, so what it gives depends only on the code that it leads to, and not on
+ * the files that were read before. That is why an earlier result can be used again.
  */
-export function readPageLinks(input: Input): {
+export function* readPageLinks(input: Input): Steps<{
   edges: GraphEdge[]
   gaps: LinkGaps
   flow: PageFlow
   /** The links of each page. */
   held: Map<string, HeldLink[]>
   basePath: string
-} {
-  const { structural, files, sources, imports, report } = input
-  const reader = createReader(sources, input.linker, input.resolveFile)
-  const config = readNextConfig(files, reader)
+}> {
+  const { structural, files, sources, imports, report, before = null, prints = new Map(), remembered } = input
+  const trees = createTrees()
+  const config = readNextConfig(files, createReader(sources, input.linker, input.resolveFile, trees))
   const match = createMatcher(structural, files, config.basePath)
 
   const edges: GraphEdge[] = []
@@ -210,8 +248,16 @@ export function readPageLinks(input: Input): {
     }
   }
 
-  /** Where a link leads. An address without a page can be one that the config sends on to a page. */
+  const destinations = new Map<string, Destination>()
+  /** Where a link leads. Most pages have the links of the same menus, so each address is looked up once. */
   const destinationOf = (kind: LinkKind, address: TextPart[] | null): Destination => {
+    const key = JSON.stringify([kind === 'a', address])
+    const found = destinations.get(key) ?? findDestination(kind, address)
+    destinations.set(key, found)
+    return found
+  }
+  /** An address without a page can be one that the config sends on to a page. */
+  const findDestination = (kind: LinkKind, address: TextPart[] | null): Destination => {
     const found: Destination = address ? match(address, kind === 'a') : { to: 'unreadable' }
     if (found.to !== 'no-page' || (kind === 'a' && config.basePath !== '')) {
       return found
@@ -223,9 +269,35 @@ export function readPageLinks(input: Input): {
     return next.to === 'page' ? { ...next, hasQuery: false } : next
   }
 
-  const canOpen = filesThatOpen(sources, imports, OPENS)
-  const canAnswer = filesThatOpen(sources, imports, ANSWERS)
-  const canOpenOrAnswer = new Set([...canOpen, ...canAnswer])
+  const opens = filesThatOpen(sources, imports, OPENS)
+  const answers = filesThatOpen(sources, imports, ANSWERS)
+  const followed = { opens, answers, either: new Set([...opens, ...answers]) }
+  const addresses = createHash('sha256').update(JSON.stringify([...addressesByPage])).digest('base64url')
+  const questions = createQuestions(
+    { sources, prints, linker: input.linker, resolveFile: input.resolveFile, followed, addresses },
+    before
+  )
+  const unpacked = new Map<string, unknown>()
+  const unpack = <T>(text: string): T => {
+    const value = unpacked.get(text) ?? (JSON.parse(text) as unknown)
+    unpacked.set(text, value)
+    return value as T
+  }
+  /** Gives what a file leads to, from an earlier read if that still holds. */
+  function* foundIn<T>(key: string, readFile: (reader: Reader, asked: Asked) => Steps<T[]>): Steps<T[]> {
+    let origin = questions.known(key)
+    if (!origin) {
+      const { asked, end } = questions.start()
+      const reader = createReader(asked.sources, asked.linker, asked.resolveFile, trees)
+      const found = yield* readFile(reader, asked)
+      // As text, it keeps no source text and no syntax tree in memory.
+      origin = end(found.map((item) => JSON.stringify(item)))
+    }
+    remembered?.set(key, origin)
+    return origin.found.map((text) => unpack<T>(text))
+  }
+
+  yield
   const read = new Set<string>()
   for (const [index, item] of structural.entries()) {
     if (index > 0) {
@@ -234,22 +306,31 @@ export function readPageLinks(input: Input): {
     const { id, kind, file } = item
     const isInPages = /^(src\/)?pages\//.test(file)
     const isRouteHandler = kind === 'endpoint' && !isInPages
-    const followed = isRouteHandler ? canOpenOrAnswer : canOpen
-    if (kind === 'middleware' || !isCode(file) || read.has(id) || !followed.has(file)) {
+    const follow = isRouteHandler ? 'either' : 'opens'
+    if (kind === 'middleware' || !isCode(file) || read.has(id) || !followed[follow].has(file)) {
       continue
     }
     read.add(id)
     const from = kind === 'route' ? [id] : kind === 'layout' ? pagesBelow(item, structural) : []
-    const names = kind === 'endpoint' ? HTTP_METHODS : ['default', ...(isInPages ? DATA_FUNCTIONS : [])]
-    const roots = names.flatMap((name) => {
-      const exported = reader.exported(file, name)
-      return functionsIn(exported).map((fn) => ({
-        fn,
-        args: isRouteHandler ? requestArguments(fn, exported, null) : null,
-        isData: DATA_FUNCTIONS.includes(name)
-      }))
+    const links = yield* foundIn<ReadLink>(JSON.stringify([kind, file]), function* (reader, asked) {
+      const names = kind === 'endpoint' ? HTTP_METHODS : ['default', ...(isInPages ? DATA_FUNCTIONS : [])]
+      const roots = names.flatMap((name) => {
+        const exported = reader.exported(file, name)
+        return functionsIn(exported).map((fn) => ({
+          fn,
+          args: isRouteHandler ? requestArguments(fn, exported, null) : null,
+          isData: DATA_FUNCTIONS.includes(name)
+        }))
+      })
+      const found: ReadLink[] = []
+      readOrigin(reader, asked.followed(follow), roots, (link, address, { when, isStarted, region, holder }) => {
+        const place = kind === 'route' && holder ? placeKey(holder) : null
+        found.push({ link, address, when, isStarted, region, holder: place, unread: null })
+      })
+      yield
+      return found
     })
-    readOrigin(reader, followed, roots, (link, address, { when, isStarted, region, holder }) => {
+    for (const { link, address, when, isStarted, region, holder } of links) {
       const matched = destinationOf(link.kind, address)
       // A layout does not know which page is open, so a link that only changes the query stays without a page there.
       const found: Destination =
@@ -257,14 +338,11 @@ export function readPageLinks(input: Input): {
       // After a click, a condition says when the click works, not who is sent on.
       const to = addLink({ from: id, ...link }, found, isStarted ? 'always' : when)
       if (to === null) {
-        return
+        continue
       }
-      if (kind === 'route' && holder) {
+      if (holder !== null && isNew('held', id, to, link, holder)) {
         const { label, ...code } = link
-        const key = placeKey(holder)
-        if (isNew('held', id, to, link, key)) {
-          held.set(id, [...(held.get(id) ?? []), { to, label, link: code, holder: key }])
-        }
+        held.set(id, [...(held.get(id) ?? []), { to, label, link: code, holder }])
       }
       const isSent = link.automatic && !isStarted
       from.forEach((page) => steps.push({ from: page, to, clicks: isSent ? 0 : 1 }))
@@ -273,64 +351,47 @@ export function readPageLinks(input: Input): {
       } else if (kind === 'layout' && !link.automatic && isMenuLink(link.kind, region)) {
         menuLinks.push({ layout: id, to, inSidebar: region === 'sidebar' })
       }
-    })
+    }
+    yield
   }
 
   report?.('links', structural.length, structural.length)
 
   for (const { id, file } of structural.filter(({ kind }) => kind === 'middleware')) {
-    if (!isCode(file) || !canAnswer.has(file)) {
+    if (!isCode(file) || !answers.has(file)) {
       continue
     }
-    const functions = ['default', 'middleware', 'proxy'].flatMap((name) => {
-      const exported = reader.exported(file, name)
-      return functionsIn(exported).map((fn) => ({ fn, exported }))
-    })
-    /** Reads what it does for one address. Null stands for an address that is not known. */
-    const trail = createTrail()
-    let leads: ReadonlySet<ts.Node> | null = null
-    const run = (path: string | null, found: Found): void => {
-      const roots = functions.map(({ fn, exported }) => ({ fn, args: requestArguments(fn, exported, path), isData: false }))
-      readOrigin(reader, canAnswer, roots, found, trail, leads)
-    }
-    // Finds every redirect, also the ones for addresses that no page has.
-    run(null, (link, address) => addLink({ from: id, ...link }, destinationOf(link.kind, address), 'unclear'))
-    // An unknown address goes through all of the code, so code without a redirect has none for a known one either.
-    leads = trail.leads()
-
-    const matcher = readMatcher(file, reader)
+    const results = yield* foundIn<ReadMiddleware>(JSON.stringify(['middleware', file]), (reader, asked) =>
+      readMiddleware(file, reader, asked, addressesByPage, report)
+    )
     const addUnread = (place: Place): string | null =>
       addLink({ from: id, label: '', ...sentOn(place) }, { to: 'unreadable' }, 'unclear')
-    if (!matcher.isKnown) {
-      addUnread(matcher.place)
-      // The step ends here too, or its time would count for the next one.
-      report?.('middleware', addressesByPage.size, addressesByPage.size)
-      continue
-    }
     const found = new Map<string, Check & { pages: string[] }>()
-    let pagesRead = 0
-    for (const [page, addresses] of addressesByPage) {
-      if (pagesRead > 0) {
-        report?.('middleware', pagesRead, addressesByPage.size)
-      }
-      pagesRead += 1
-      if (!addresses.every(matcher.covers)) {
+    for (const result of results) {
+      if ('links' in result) {
+        for (const { link, address } of result.links) {
+          addLink({ from: id, ...link }, destinationOf(link.kind, address), 'unclear')
+        }
         continue
       }
-      const sentByAddress = addresses.map((path) => {
+      if ('matcher' in result) {
+        addUnread(result.matcher)
+        continue
+      }
+      const { page } = result
+      const sentByAddress = result.byAddress.map((links) => {
         const sent = new Map<string, { open: OpenLink; to: string; when: When }>()
-        run(path, (link, address, { when, unreadPath }) => {
+        for (const { link, address, when, unread } of links) {
           const target = destinationOf(link.kind, address)
-          const unread = unreadPath()
           if (unread) {
-            addUnread(placeOf(unread))
+            addUnread(unread)
           } else if (target.to === 'page' && target.id !== page) {
             const key = JSON.stringify([target.id, link.file, link.line])
-            const before = sent.get(key)
+            const same = sent.get(key)
             const open = { from: id, ...link }
-            sent.set(key, { open, to: target.id, when: before ? eitherWhen(before.when, when) : when })
+            sent.set(key, { open, to: target.id, when: same ? eitherWhen(same.when, when) : when })
           }
-        })
+        }
         return sent
       })
       // The page is clearly covered when a redirect is there for all of its addresses.
@@ -348,8 +409,10 @@ export function readPageLinks(input: Input): {
         check.pages.push(page)
         found.set(group, check)
       }
+      yield
     }
     checks.push(...found.values())
+    // The step also ends when its `matcher` cannot be read, or its time would count for the next one.
     report?.('middleware', addressesByPage.size, addressesByPage.size)
   }
 
@@ -368,6 +431,60 @@ export function readPageLinks(input: Input): {
 /** Whether a link of a layout is part of its menu. Outside of a sidebar, a button that opens a page is an action. */
 function isMenuLink(kind: LinkKind, region: Region): boolean {
   return region === 'sidebar' || (region === 'other' && (kind === 'link' || kind === 'a'))
+}
+
+/** Reads what `middleware` or `proxy` does, for an unknown address and for each page. */
+function* readMiddleware(
+  file: string,
+  reader: Reader,
+  asked: Asked,
+  addressesByPage: ReadonlyMap<string, readonly string[]>,
+  report?: LoadReport
+): Steps<ReadMiddleware[]> {
+  asked.addresses()
+  const canAnswer = asked.followed('answers')
+  const functions = ['default', 'middleware', 'proxy'].flatMap((name) => {
+    const exported = reader.exported(file, name)
+    return functionsIn(exported).map((fn) => ({ fn, exported }))
+  })
+  const trail = createTrail()
+  let leads: ReadonlySet<ts.Node> | null = null
+  /** Reads what it does for one address. Null stands for an address that is not known. */
+  const run = (path: string | null): ReadLink[] => {
+    const links: ReadLink[] = []
+    const roots = functions.map(({ fn, exported }) => ({ fn, args: requestArguments(fn, exported, path), isData: false }))
+    const found: Found = (link, address, { when, isStarted, region, unreadPath }) => {
+      const unread = path === null ? null : unreadPath()
+      links.push({ link, address, when, isStarted, region, holder: null, unread: unread && placeOf(unread) })
+    }
+    readOrigin(reader, canAnswer, roots, found, trail, leads)
+    return links
+  }
+  // Finds every redirect, also the ones for addresses that no page has.
+  const results: ReadMiddleware[] = [{ links: run(null) }]
+  yield
+  // An unknown address goes through all of the code, so code without a redirect has none for a known one either.
+  leads = trail.leads()
+
+  const matcher = readMatcher(file, reader)
+  if (!matcher.isKnown) {
+    return [...results, { matcher: matcher.place }]
+  }
+  let pagesRead = 0
+  for (const [page, addresses] of addressesByPage) {
+    if (pagesRead > 0) {
+      report?.('middleware', pagesRead, addressesByPage.size)
+    }
+    pagesRead += 1
+    if (addresses.every(matcher.covers)) {
+      const byAddress = addresses.map(run)
+      if (byAddress.some((links) => links.length > 0)) {
+        results.push({ page, byAddress })
+      }
+    }
+    yield
+  }
+  return results
 }
 
 /** A redirect that nobody clicks. */
@@ -439,7 +556,7 @@ function createTrail() {
  */
 function readOrigin(
   reader: Reader,
-  canOpen: ReadonlySet<string>,
+  canOpen: Pick<ReadonlySet<string>, 'has'>,
   roots: readonly Root[],
   found: Found,
   trail: Trail | null = null,

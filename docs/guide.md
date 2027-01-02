@@ -92,6 +92,12 @@ The map has two views, **Flow** and **Files**, and the switch is above it. A pro
 - **No link found.** Pages without a known way from the start stand apart. Those with a link from somewhere else are under **No way from the start found**, and error pages are under **Needs no link**. Something that Carbonide cannot read can still lead to the others.
 - **Page tab.** For a selected page, the bottom panel says step by step how you get there, which other links lead to it, and where its own links lead. Choose a page to select it on the map, or the button next to a link to open its line in the code. Without a selected page, the panel lists the pages without a link or without a way from the start, and the links that could not be read or that lead to no page. Choose one to open the file at that line.
 
+The parts of a page are what its code clearly shows:
+
+- **Listed.** The components that the page shows, and the functions of the project that load or change something. The code has to call a function directly, wait for it with `await`, `then` or `Promise.all` (with a list or a direct `map`), or run it from an event in JSX. Calls through other functions of the project count too.
+- **Unclear.** A function is marked as unclear, with a reason, when the code runs it but does not show what it is for, or when a hook or an element of a package gets it, as in `useQuery({ queryFn: getBikes })`.
+- **Left out.** Functions whose run depends on other code: collected in a list first, handed to another function of a package, run in batches, or started without anything that waits for their result. A missing part is better than a wrong one.
+
 **Files** shows every file:
 
 - **Cards.** Each file is a card with its route, method or function, its file name and its brief. The lines have only right angles and show which files use each other. A line to a changed file has an arrow and another color.
@@ -278,12 +284,12 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run build:skills` | Rebuild the agents' brief script in `.carbon/skills` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests. `large.test.ts` reads a made-up project with 300 pages and fails when that gets slow |
-| `npm run perf -- <folder>` | Read a project like the app does, without a window, and print how long each step takes, also for a second open with the saved map |
+| `npm run perf -- <folder> [file]` | Open a project in the background process, without a window, and print how long each step takes, the longest wait for an answer and the memory, also for a second open with the saved map and after a change of one file. The file is changed in a copy. `--made-up` instead of a folder makes a large project for it. `--compare` opens the project with and without [the thread](#the-thread) instead |
 | `npm run agents:list` | Write `src/host/agent-packages.json`, the versions and hashes that the app may download. Run it after an update of a vendor SDK, or with `-- --codex <version>` for another Codex. It asks the npm registry |
 | `npm run check:agents` | Start the built app without vendor packages in reach, add each agent from its real source, and check that it starts. Downloads several hundred MB. Run `npm run build` first |
 | `npm run preview` | Launch the production build |
 | `npm run dist` | Make the downloads for this computer in `release/` |
-| `npm run dist:check` | Open the packaged app from `release/`, or another one that you name, and check that it works |
+| `npm run dist:check` | Open the packaged app from `release/`, or another one that you name, and check that it works. With `-- --large` it opens a made-up project with about 1,600 code files instead, and prints how long the window stood still |
 
 ## Downloads and releases
 
@@ -291,7 +297,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 - **What goes in.** Of `node_modules`, only the `dependencies` in `package.json` are packed. A package that Vite bundles into the interface belongs in `devDependencies`. `contents.mjs` stops the build when a download holds software from Anthropic, OpenAI or Cursor, a package for another system, a test file, or a terminal that could not start. The one exception is `@modelcontextprotocol/sdk`. Anthropic wrote it, but it is the open protocol for MCP servers and no agent.
 - **Licenses.** The build writes `THIRD-PARTY-NOTICES.txt` into the resources of the app. It stops at a package whose license does not clearly allow handing it out, or that has no license text.
-- **The check.** `npm run dist:check` opens the packaged app with an empty home folder and no agents. It opens the sample project, runs a command in a terminal and the tests in the **Tests** tab, and restarts the app. It needs a screen. On Linux without one, use `xvfb-run --auto-servernum npm run dist:check`.
+- **The check.** `npm run dist:check` opens the packaged app with an empty home folder and no agents. It opens the sample project, compares the pages on the map with `fixtures/bike-depot.expected.json`, runs a command in a terminal and the tests in the **Tests** tab, and restarts the app. It needs a screen. On Linux without one, use `xvfb-run --auto-servernum npm run dist:check`.
 - **App data.** A download keeps its data in a folder called `Carbonide`, and the code in one called `carbonide-app`, so neither changes the settings of the other. Never change the name in `scripts/dist/config.mjs`, or people lose their settings with an update.
 - **PATH.** An app opened from the Finder or a menu gets a short `PATH`. On macOS and Linux, a download therefore asks your shell for its `PATH` at the start. It takes no other variable from there, so an API key that is set only in a shell file is not found.
 
@@ -341,7 +347,7 @@ The map leaves out the folders that git ignores, such as the output of a build. 
 After each full read, Carbonide saves the finished map, so the project opens at once the next time. The terminal says which of these happened:
 
 - **No file changed.** The saved map is used, and the code is not parsed again.
-- **Something changed.** The saved map is shown at once, with the note "Updating" above it. The new map replaces it when it is ready. Until then the map has no briefs, and no agent can be asked for one.
+- **Something changed.** The saved map is shown at once, with the note "Updating" above it. The new map replaces it when it is ready, and [only what the change can affect](#after-a-change) is read again. Until then the map has no briefs, and no agent can be asked for one.
 
 Each open lists and reads the files and compares their contents with those of the saved map. The dates of files do not count. What counts is the list of files, the text of code, style and MDX files, and `tsconfig.json` or `jsconfig.json`. `next.config` counts as code.
 
@@ -354,7 +360,37 @@ Each open lists and reads the files and compares their contents with those of th
 
 ### After a change
 
-After a change of a file there is one line. A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
+After a change of a file there is one line, which says how many files were parsed again:
+
+```
+[map] Read shop again in 0.4 s, 1 file parsed again, 5,120 nodes and 9,102 connections, 420 MB of memory
+```
+
+The new map is always the same as after a full read. This is reused from earlier reads, both while the project is open and when it is opened again:
+
+- **Code files.** A file is parsed again only when its contents changed.
+- **Links.** For each page, each layout and `middleware`, Carbonide remembers what it looked up to find the links: the text of the code, where each import leads, and the routes. The links are followed again only when one of these answers is different now. So a new, renamed or removed file counts too, and so does a changed `tsconfig.json`. When a shared menu changes, the links of every page that shows it are followed again.
+
+This is not reused: the list of files and their contents, the page or address each link leads to, and the parts of a page.
+
+- **Where it is kept.** In memory as plain data, without syntax trees, and in the database of the saved map. A save replaces only the rows of what changed, and removes what belongs to files that are gone. Another version of Carbonide starts from zero.
+- **Several quick changes.** A read stops when a newer change arrives, and only the newest state is finished. What the stopped read already found out is used again. When changes keep coming for more than 3 seconds, the running read is finished and shown, and the next one follows.
+- **While it runs.** The work is done in [a thread of its own](#the-thread), so the app keeps answering.
+
+`src/host/compilers/next/questions.ts` decides what can be used again. Code that follows links must ask for everything it needs through it. Otherwise a change of that is not noticed.
+
+A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
+
+### The thread
+
+The map is loaded in a worker thread of the background process. The chat, agents, files, search and diffs keep working meanwhile.
+
+- **What runs there.** Listing, reading, parsing and connecting the code, reading and saving the saved map, and the parts of the pages. What is reused after a change stays in the thread, and so does the source text.
+- **What the background process does.** It decides when a load starts or stops and which map counts. It takes a finished map over in small pieces, because a large one at once would hold up everything else.
+- **When something newer comes.** A newer change, another project or closing the project stops the load. A map that comes too late is dropped.
+- **When the thread fails.** It can run out of memory or hit an error. The agents and the last map stay, the terminal says why, and the next change starts a new thread. A thread that has to stop and is silent for 20 seconds is ended too.
+
+`src/host/map-work.ts` is the work itself, `src/host/map-thread.ts` runs it in the thread, and `src/host/map-client.ts` is the side of the background process. `npm run perf -- --made-up --compare` opens a large project with and without the thread and prints the times and the longest wait of both.
 
 ### Memory
 
@@ -382,8 +418,8 @@ The same warning comes again only when the memory doubled once more, or when it 
 - `src/preload` — isolated preload bridge (`window.carbonide`)
 - `src/shared` — channel names, payloads, graph types, adapter types, and `CarbonideApi`
 - `src/renderer` — Vite + React UI, scene focus, and XYFlow canvas
-- `fixtures/mini-next` — Next.js sample with Pages, API, Shared, and a function call
-- `fixtures/bike-depot` — the sample project of the start screen, a larger Next.js sample with links between pages, a sign-in area, and pages with parts. `fixtures/bike-depot.expected.json` has what a correct reading must give, written by hand
+- `fixtures/mini-next` — small Next.js project for the tests, with Pages, API, Shared, and a function call
+- `fixtures/bike-depot` — the sample project of the start screen, a larger Next.js sample with links between pages, a sign-in area, and pages with parts. `fixtures/bike-depot.expected.json` has what a correct reading must give, written by hand. `src/shared/sample.json` names the sample for the start screen and the downloads
 - `fixtures/not-next` — folder used to check the non-Next reject path
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.

@@ -1778,6 +1778,7 @@ export function ProductWindow(): ReactElement {
                     key={projectRoot}
                     api={api}
                     root={projectRoot}
+                    map={graph}
                     changes={changes}
                     visible={left.open && sidebarTab === 'files'}
                     onOpen={openFile}

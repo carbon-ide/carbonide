@@ -44,6 +44,17 @@ describe('createLoadLog', () => {
     expect(lines[0]).toMatch(/^\[map\] Read shop again in 3\.0 s, 3 nodes and 4 connections/)
   })
 
+  it('says after a change how many files were parsed again', () => {
+    const line = (parsed: number): string => {
+      const { lines, log } = setup(true)
+      log.end({ nodes: 3, edges: 4, parsed })
+      return lines[0]!
+    }
+    expect(line(1)).toContain('Read shop again in 0.0 s, 1 file parsed again, 3 nodes')
+    expect(line(1200)).toContain('1,200 files parsed again')
+    expect(line(0)).toContain('0 files parsed again')
+  })
+
   it('says whether a saved map is used, or only shown until the new one is ready', () => {
     const same = setup()
     same.log.end({ nodes: 3, edges: 4, changed: 0 })
