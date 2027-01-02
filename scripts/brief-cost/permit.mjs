@@ -264,10 +264,12 @@ function allowsCommands(commands, { folders: before, project, closed }) {
     }
     if (name === 'printf') {
       // `-v` names a variable. zsh also calculates numbers, and that can run a command.
-      return args.length > 0 && !args[0].isOpen && !texts[0].startsWith('-') && !texts[0].replace(/%%|%-?\d*[sbq]/g, '').includes('%')
+      // A pattern can also become the name of a file with `%d` in it.
+      return args.length > 0 && !args[0].isOpen && !args[0].hasPattern && !texts[0].startsWith('-') && !texts[0].replace(/%%|%-?\d*[sbq]/g, '').includes('%')
     }
     // The checks below look at the words, so they have to be the ones that the command gets.
-    if (words.some(({ isOpen }) => isOpen)) {
+    // A pattern after `-` can become an option, because the agent can create a file with that name.
+    if (words.some(({ text, isOpen, hasPattern }) => isOpen || (hasPattern && text.startsWith('-')))) {
       return false
     }
     if (name === 'test') {
