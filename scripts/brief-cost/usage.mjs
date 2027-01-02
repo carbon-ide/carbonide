@@ -37,6 +37,8 @@ function kindOfCall({ name, input }) {
   return ['Read', 'Bash', 'Grep', 'Glob'].includes(name) ? 'code' : 'other'
 }
 
+const LEAST_CHARACTERS = 2.5
+
 /**
  * Splits the context of each call by what is in it. The size of each context is exact. How much of its growth belongs to
  * which text is split by the number of characters, so the parts are estimates.
@@ -70,10 +72,15 @@ export function createContextSplit() {
           add(added, kind, tokens)
         }
       } else if (size > agent.size) {
-        for (const [kind, count] of length > 0 ? fresh : [['other', 1]]) {
-          const tokens = ((size - agent.size) * count) / (length || 1)
-          add(agent.parts, kind, tokens)
-          add(added, kind, tokens)
+        const growth = size - agent.size
+        // Text has at least so many characters for a token. What is left was never in a message, such as tools that the
+        // program of the agent adds later, or thinking that it does not show.
+        const seen = Math.min(growth, length / LEAST_CHARACTERS)
+        for (const [kind, tokens] of [...fresh.map(([kind, count]) => [kind, (seen * count) / (length || 1)]), ['hidden', growth - seen]]) {
+          if (tokens > 0) {
+            add(agent.parts, kind, tokens)
+            add(added, kind, tokens)
+          }
         }
       } else {
         // The agent shortened its context.

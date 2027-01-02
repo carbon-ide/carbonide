@@ -17,18 +17,19 @@ function isInside(folder, path) {
   return way === '' || (!way.startsWith('..') && !isAbsolute(way))
 }
 
+/** An agent often takes `/tmp`, also when the system names another folder. */
+const DRAFT_FOLDERS = [tmpdir(), ...(process.platform === 'win32' ? [] : ['/tmp'])]
+
 /** The projects and their copies are in the temporary folder too, and nobody may write there. */
 function isDraftPlace(path, closed) {
-  return isInside(tmpdir(), path) && !isInside(closed, path)
+  return DRAFT_FOLDERS.some((folder) => isInside(folder, path)) && !isInside(closed, path)
 }
 
 /** The simple commands of a line with their words and the files they write to. Null when the line is not that simple. */
-export function readCommand(text) {
-  // What `cat <<'EOF'` writes is only text when its end is in quotes.
-  const plain = text.replace(/<<-?\s*(['"])(\w+)\1([^\n]*)\n[\s\S]*?\n\s*\2(?=\s*(?:\n|$))/g, '$3')
+function readCommand(plain) {
   const commands = [{ words: [], writes: [] }]
   const tokens =
-    /[ \t]*(?:(\n|&&|\|\||[;|])|(\d?>>?)(?:&(\d)|[ \t]*((?:"[^"$`\\]*"|'[^']*'|[^\s"'`$\\;|&<>()])+))|((?:"[^"$`\\]*"|'[^']*'|[^\s"'`$\\;|&<>(){}])+))/y
+    /[ \t]*(?:(\n|&&|\|\||[;|])|(\d?>>?)(?:&(\d)|[ \t]*((?:"[^"$`\\]*"|'[^']*'|[^\s"'`$\\;|&<>()])+))|((?:"(?:[^"$`\\]|\$\w+|\$\{\w+\})*"|'[^']*'|\$\w+|\$\{\w+\}|[^\s"'`$\\;|&<>(){}])+))/y
   const unquote = (word) => word.replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single)
   const line = plain.trim()
   while (tokens.lastIndex < line.length) {
@@ -51,18 +52,41 @@ export function readCommand(text) {
 }
 
 function allowsCommand(text, folder, closed) {
-  const commands = readCommand(text)
+  let areInnerAllowed = true
+  // What `cat <<'EOF'` writes is only text when its end is in quotes.
+  const plain = text.replace(/<<-?\s*(['"])(\w+)\1([^\n]*)\n[\s\S]*?\n\s*\2(?=\s*(?:\n|$))/g, '$3')
+  const outer = plain.replace(/\$\(([^()`$]*)\)/g, (_, inner) => {
+    areInnerAllowed &&= allowsCommand(inner, folder, closed)
+    return '$_'
+  })
+  // The checks below look at the words, so only commands that can do nothing but read may have a variable.
+  const commands = areInnerAllowed ? readCommand(outer) : null
   const isTemporary = (path) => isDraftPlace(resolve(folder, path), closed)
   return (
     commands !== null &&
     commands.length > 0 &&
-    commands.every(({ words: [name = '', ...args], writes }) => {
+    commands.every(({ words, writes }) => {
+      const [name = '', ...args] = words[0] === 'do' ? words.slice(1) : words
       if (!writes.every((path) => path === '/dev/null' || isTemporary(path))) {
         return false
+      }
+      if (name === 'for' || name === 'done') {
+        return name === 'for' ? /^\w+$/.test(args[0] ?? '') && args[1] === 'in' : args.length === 0
+      }
+      if (READS.has(name) && name !== 'sort') {
+        return true
       }
       if (/(?:^|\/)(?:ba|z)?sh$/.test(name)) {
         // Codex wraps each command in a shell.
         return /^-l?c$/.test(args[0] ?? '') && args.length === 2 && allowsCommand(args[1], folder, closed)
+      }
+      if (words.some((word) => word.includes('$') && !/^[\d,$p;]+$/.test(word))) {
+        return false
+      }
+      if (name === 'xargs') {
+        const inner = args[0] === '-0' ? args.slice(1) : args
+        // It adds names of files, which only the brief script and plain reading take without harm.
+        return SCRIPT.test(inner[1] ?? '') ? inner[0] === 'node' && inner[2] === 'status' : ['cat', 'head', 'tail', 'wc', 'grep'].includes(inner[0])
       }
       if (name === 'node') {
         return SCRIPT.test(args[0] ?? '') && isInside(folder, resolve(folder, args[0]))
@@ -81,9 +105,9 @@ function allowsCommand(text, folder, closed) {
       }
       if (name === 'mkdir' || name === 'rm') {
         const paths = args.filter((arg) => !arg.startsWith('-'))
-        return paths.length > 0 && paths.every((path) => isTemporary(path) && resolve(folder, path) !== resolve(tmpdir()))
+        return paths.length > 0 && paths.every((path) => isTemporary(path) && !DRAFT_FOLDERS.some((top) => isInside(resolve(folder, path), top)))
       }
-      return READS.has(name) && !(name === 'sort' && args.some((arg) => /^(?:-\w*o|--output)/.test(arg)))
+      return name === 'sort' && !args.some((arg) => /^(?:-\w*o|--output|--compress)/.test(arg))
     })
   )
 }

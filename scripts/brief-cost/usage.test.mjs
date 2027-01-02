@@ -102,13 +102,21 @@ describe('the parts of the context', () => {
     const split = createContextSplit()
     split.note('main', 'request', 400)
     split.call('main', 1100)
-    split.note('main', 'code', 300)
-    split.note('main', 'skills', 100)
+    split.note('main', 'code', 1200)
+    split.note('main', 'skills', 400)
     split.call('main', 1500)
     expect(split.read()).toEqual({
       added: { start: 1000, request: 100, code: 300, skills: 100 },
       held: { start: 2000, request: 200, code: 300, skills: 100 }
     })
+  })
+
+  it('does not count growth as a text that is too short for it', () => {
+    const split = createContextSplit()
+    split.call('main', 1000)
+    split.note('main', 'skills', 250)
+    split.call('main', 1500)
+    expect(split.read().added).toEqual({ start: 1000, skills: 100, hidden: 400 })
   })
 })
 

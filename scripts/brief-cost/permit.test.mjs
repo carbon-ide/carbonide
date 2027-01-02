@@ -17,6 +17,9 @@ it.each([
   `sed -n '1,200p' lib/a.ts; ls app 2>&1`,
   `cat > ${draft} <<'EOF'\n{ "line": "$(rm -rf /); > x" }\nEOF`,
   `mkdir -p ${tmpdir()}/drafts`,
+  `cd "app/(depot)" && for f in layout.tsx $(find bikes -name '*.tsx'); do echo "=== $f"; cat "$f"; done`,
+  `find "app/(depot)" -name '*.tsx' -print0 | xargs -0 node ${SCRIPT} status`,
+  'echo "$TMPDIR"',
   'git status --short'
 ])('allows %s', (text) => expect(command(text)).toBe(true))
 
@@ -28,6 +31,12 @@ it.each([
   'echo x > /etc/passwd',
   'echo "$(whoami)"',
   'echo `whoami`',
+  'for f in a b; do rm "$f"; done',
+  'rm -rf $TMPDIR',
+  'echo x > $HOME/x',
+  '$SHELL -c ls',
+  'ls | xargs rm',
+  'find . $(echo -delete)',
   `cat <<EOF > ${draft}\n$(whoami)\nEOF`,
   'find . -name a.ts -delete',
   'sed -i s/a/b/ a.ts',

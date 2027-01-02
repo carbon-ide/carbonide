@@ -65,7 +65,8 @@ const PART_NAMES = {
   code: 'Code that it read',
   script: 'Output of the brief script',
   answers: 'What the agent wrote',
-  other: 'Other results of tools'
+  other: 'Other results of tools',
+  hidden: 'Added later without a message, such as tools, reminders and hidden thinking'
 }
 
 function show(range, format) {

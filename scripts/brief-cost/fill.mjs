@@ -32,7 +32,8 @@ export function copyProject(from, to) {
   git(to, 'init', '-q', '-b', 'main')
   git(to, 'add', '-A', '-f')
   git(to, 'commit', '-q', '--no-verify', '-m', 'The measured project')
-  return { commit: git(from, 'rev-parse', 'HEAD').trim(), codeFiles: files.filter((file) => CODE_FILE.test(file)).length }
+  // The project can be a folder of a repository that goes on without it.
+  return { commit: git(from, 'log', '-1', '--format=%H', '--', '.').trim(), codeFiles: files.filter((file) => CODE_FILE.test(file)).length }
 }
 
 async function until(find, what, limitMs = WAIT_MS) {
