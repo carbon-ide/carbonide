@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import sample from '../../src/shared/sample.json'
 import { builderConfig, SIGNING, willSign } from './config.mjs'
 import { drawIcons, ICON_SIZE } from './icons.mjs'
 import { isAllowed, noticesFor } from './notices.mjs'
@@ -35,6 +36,16 @@ describe('builderConfig', () => {
       forceCodeSigning: true,
       mac: { identity: undefined, notarize: true, hardenedRuntime: true }
     })
+  })
+
+  it('packs the sample project that the start screen opens, and no other', () => {
+    const { files } = builderConfig({ platform: 'linux', arch: 'x64', signed: false })
+    expect(files.filter((path) => path.startsWith('fixtures/'))).toEqual([`${sample.folder}/**`])
+    expect(existsSync(`${sample.folder}/package.json`)).toBe(true)
+    // A test cannot run the start of the app, so this reads which folder it takes.
+    const main = readFileSync('src/main/index.ts', 'utf8')
+    expect(/^import sample from (.*)$/m.exec(main)?.[1]).toBe("'../shared/sample.json'")
+    expect(/^\s*samplePath: (.*?),?$/m.exec(main)?.[1]).toBe('join(app.getAppPath(), sample.folder)')
   })
 
   it('gets every signing secret from the workflow, which pull requests cannot start', () => {

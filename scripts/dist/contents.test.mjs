@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import asar from '@electron/asar'
 import { describe, expect, it } from 'vitest'
+import { SAMPLE_FOLDER } from './config.mjs'
 import { AGENT_MARKS, agentProblems, fileProblems, machineOf, machineProblems, packageFolders, PROTOCOL_PACKAGE, readApp } from './contents.mjs'
 
 function file(path, content = '', more = {}) {
@@ -113,12 +114,18 @@ describe('machineProblems', () => {
 
 describe('fileProblems', () => {
   it('finds missing files, test files and files that do not belong into a download', () => {
-    const files = ['out/main/index.js', 'node_modules/a/a.test.js', 'src/main/index.ts', 'fixtures/bike-depot/package.json'].map((path) => file(path))
+    const files = [
+      'out/main/index.js',
+      `${SAMPLE_FOLDER}/package.json`,
+      'node_modules/a/a.test.js',
+      'src/main/index.ts',
+      'fixtures/mini-next/package.json'
+    ].map((path) => file(path))
     expect(fileProblems(files, ['out/main/index.js', 'resources/icon.png'])).toEqual([
       'resources/icon.png is missing.',
       'node_modules/a/a.test.js does not belong into a download.',
       'src/main/index.ts does not belong into a download.',
-      'fixtures/bike-depot/package.json does not belong into a download.'
+      'fixtures/mini-next/package.json does not belong into a download.'
     ])
   })
 })

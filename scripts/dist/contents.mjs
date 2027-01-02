@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, join, relative, sep } from 'node:path'
 import asar from '@electron/asar'
+import { SAMPLE_FOLDER } from './config.mjs'
 
 /** The folder of a package, or of a tool, that belongs to Anthropic, OpenAI or Cursor. */
 const AGENT_PACKAGE = /(?:^|\/)node_modules\/(?:@anthropic-ai|@cursor|@openai|@anysphere|openai|anthropic|cursor|codex)(?:\/|$)/
@@ -24,8 +25,9 @@ export const AGENT_MARKS = [
   'anysphere'
 ]
 
-/** Besides these, only packages are in the archive. */
-const OWN_FILES = [/^package\.json$/, /^out\/(?:main|preload|renderer)\//, /^fixtures\/mini-next\//, /^resources\/icon\.png$/]
+/** Besides these, only the sample project and packages are in the archive. */
+const OWN_FILES = [/^package\.json$/, /^out\/(?:main|preload|renderer)\//, /^resources\/icon\.png$/]
+const OTHER_FOLDERS = [`${SAMPLE_FOLDER}/`, 'node_modules/']
 const TEST_FILE = /\.(?:test|spec|fixtures?)\.[cm]?[jt]sx?$|(?:^|\/)__tests__\//
 
 const ELF = { 62: 'x64', 183: 'arm64', 3: 'ia32', 40: 'arm' }
@@ -185,7 +187,7 @@ export function fileProblems(files, needed) {
   return [
     ...needed.filter((path) => !inside.has(path)).map((path) => `${path} is missing.`),
     ...[...inside]
-      .filter((path) => TEST_FILE.test(path) || !(path.startsWith('node_modules/') || OWN_FILES.some((own) => own.test(path))))
+      .filter((path) => TEST_FILE.test(path) || !(OTHER_FOLDERS.some((folder) => path.startsWith(folder)) || OWN_FILES.some((own) => own.test(path))))
       .map((path) => `${path} does not belong into a download.`)
   ]
 }

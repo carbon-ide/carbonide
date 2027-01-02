@@ -1,10 +1,13 @@
 /** What electron-builder makes, and what goes into it. */
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const APP_ID = 'io.github.carbon-ide.carbonide'
 /** Everything that a release makes. Git ignores it. */
 export const RELEASE_FOLDER = 'release'
 export const ICONS_FOLDER = join(RELEASE_FOLDER, '.icons')
+/** The sample project. The start screen takes it from the same file. */
+export const SAMPLE_FOLDER = JSON.parse(readFileSync(new URL('../../src/shared/sample.json', import.meta.url), 'utf8')).folder
 
 const HOME = 'https://github.com/carbon-ide/carbonide-app'
 const DESCRIPTION = 'A live map of your Next.js project, for working with coding agents'
@@ -49,7 +52,7 @@ export function builderConfig({ platform, arch, signed, afterPack }) {
       'out/main/**',
       'out/preload/**',
       'out/renderer/**',
-      'fixtures/mini-next/**',
+      `${SAMPLE_FOLDER}/**`,
       'resources/icon.png',
       '!**/*.{map,d.mts,d.cts}',
       '!node_modules/**/*.{test,spec}.*',

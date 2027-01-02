@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { RELEASE_FOLDER } from './config.mjs'
+import { RELEASE_FOLDER, SAMPLE_FOLDER } from './config.mjs'
 import { connect, until } from './devtools.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -18,6 +18,8 @@ const isMac = process.platform === 'darwin'
 const PROGRAM = 'carbonide-check'
 const PROGRAM_SAYS = 'found-through-the-shell'
 const TESTS_SAY = 'the sample tests ran'
+/** The pages that the map of the sample must show. The file is written by hand. */
+const SAMPLE_PAGES = JSON.parse(readFileSync(join(root, `${SAMPLE_FOLDER}.expected.json`), 'utf8')).pages.map(({ page }) => page).sort()
 /** What an app needs to reach the screen. Anything else of this computer, such as a key of an agent, stays out. */
 const SCREEN = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'TMPDIR', 'LANG']
 const AGENT = /^(?:claude|codex|cursor|agent)(?:\.(?:exe|cmd|ps1))?$/i
@@ -193,12 +195,18 @@ async function checkApp(program) {
     done('the missing agents show as not added')
 
     await until('the sample project', () => window.run(buttonNamed, 'Try the sample project'))
-    const cards = await until('the map', () => window.run(() => document.querySelectorAll('.react-flow__node').length))
-    const sample = join(user.projects, 'mini-next')
+    const pages = await until('the pages on the map', () => window.run(() => {
+      const addresses = [...document.querySelectorAll('.page-card__head')].map((head) => head.title)
+      return addresses.length > 0 ? addresses.sort() : null
+    }))
+    if (pages.join('\n') !== SAMPLE_PAGES.join('\n')) {
+      throw new Error(`The map shows the pages ${pages.join(', ')}, but the sample has ${SAMPLE_PAGES.join(', ')}.`)
+    }
+    const sample = join(user.projects, basename(SAMPLE_FOLDER))
     if (!existsSync(join(sample, 'package.json'))) {
       throw new Error(`The sample project was not copied to ${sample}.`)
     }
-    done(`the sample project opens on the map, with ${cards} cards`)
+    done(`the sample project opens on the map, with all of its ${pages.length} pages`)
 
     // The app offers its files for agents in a new project.
     await until('the question about the brief skills', () => window.run(buttonNamed, 'Not now'))
