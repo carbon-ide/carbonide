@@ -33,7 +33,7 @@ The mean of the runs, with the range in parentheses.
 - **Model.** Claude Code 2.1.358 with its default, `claude-opus-5-6`. It also used `claude-haiku-5-5` for small jobs of its own.
 - **Prices.** The [list prices](https://platform.claude.com/docs/en/about-claude/pricing) of Claude Opus 5.6 on that day, for a million tokens: $4 input, $8 cache writes that last an hour, $0.20 cache reads, $20 output. The cost is the one that Claude reports, and these prices lead to the same sum.
 - **Plan.** The runs used the plan that is signed in. There the fill counts toward the limits of the plan, and the dollars only show its size.
-- **Setup.** The agent loads the skills, plugins and instructions of the user, as in the app. Another user starts with a smaller or larger context. The MCP servers from the settings of Carbonide are left out, and each of them would add its tools. These runs were also made without the two small tools `show_visual` and `theme_format`, which the app always offers. The script sends them now.
+- **Setup.** The agent loads the skills, plugins and instructions of the user, as in the app. Another user starts with a smaller or larger context. The MCP servers from the settings of Carbonide are left out, and each of them would add its tools. These runs were also made without the four small tools `delegate_task`, `wait_for_task`, `show_visual` and `theme_format`, which the app offers in such a chat. So each call had a slightly smaller context than in the app. The script offers them now, and denies a task for another agent.
 - **Denied commands.** In each run the script refused one or two harmless commands of the agent, which then read the files in another way. That made these runs a little more expensive.
 
 ## Runs that did not finish

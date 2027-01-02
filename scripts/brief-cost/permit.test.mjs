@@ -140,6 +140,8 @@ it('allows drafts in the temporary folder, but no edits of a project and no read
   expect(file('delete', draft)).toBe(false)
   expect(command('ls', { grant: 'network' })).toBe(false)
   expect(permits({ tool: 'WebFetch', detail: 'https://example.com' }, folder, closed)).toBe(false)
+  // A child thread would work outside of what is measured.
+  expect(permits({ tool: 'Delegate', detail: 'Claude, Supervised\n\nWrite the briefs', delegate: true }, folder, closed)).toBe(false)
   // The adapter leaves the subject out when it cannot show all of the command.
   expect(permits({ tool: 'Bash', detail: 'ls\nrm a.ts' }, folder, closed)).toBe(false)
 })

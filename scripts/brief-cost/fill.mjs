@@ -166,7 +166,8 @@ export async function openProject(app, { root, runsDir, closed, adapters, home }
         prompt,
         provider,
         permissionMode,
-        // The app offers these two tools with every message. Its MCP servers belong to the user and are left out.
+        // The app offers its four tools with every message. Its MCP servers belong to the user and are left out.
+        delegates: true,
         visuals: true,
         themesFolder: join(closed, 'themes'),
         ...(model ? { model } : {})

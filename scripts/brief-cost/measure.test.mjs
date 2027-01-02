@@ -46,6 +46,16 @@ function draftFor(prompt) {
   return draft
 }
 
+/** The names of the tools that each MCP server offers, as an agent asks for them. */
+async function toolsOf(servers = {}) {
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  const lists = Object.entries(servers).map(async ([name, { url, headers }]) => {
+    const { result } = await (await fetch(url, { method: 'POST', headers, body })).json()
+    return [name, result.tools.map((tool) => tool.name)]
+  })
+  return Object.fromEntries(await Promise.all(lists))
+}
+
 /**
  * A Claude that writes the briefs with the real script, and that goes on counting in a resumed session. Each turn costs
  * a dollar. `turnEnds` can end a turn in another way, and `waits` can keep it open until Claude is closed.
@@ -59,7 +69,7 @@ function fakeClaude({ turnEnds = () => null, writesNothing = () => false, waits 
     const { value } = await prompt[Symbol.asyncIterator]().next()
     const text = value.message.content.map?.((block) => block.text).join('') ?? value.message.content
     prompts.push(text)
-    servers.push(Object.keys(options.mcpServers ?? {}))
+    servers.push(await toolsOf(options.mcpServers))
     const sessionId = options.resume ?? `session-${prompts.length}`
     const turns = (sessions.get(sessionId) ?? 0) + 1
     sessions.set(sessionId, turns)
@@ -142,7 +152,8 @@ describe('measuring a first fill', () => {
     expect(claude.answers).toEqual(Array.from({ length: turns }, () => ['deny', 'allow']).flat())
     expect(run.requests[0].denied).toEqual(['Bash: npm install'])
     // The app offers its own tools with each message.
-    expect(claude.servers).toEqual(Array.from({ length: turns }, () => ['carbonide']))
+    const carbonide = ['delegate_task', 'wait_for_task', 'show_visual', 'theme_format']
+    expect(claude.servers).toEqual(Array.from({ length: turns }, () => ({ carbonide })))
     // The project itself stays as it was.
     expect(existsSync(join(root, '.carbon/skills'))).toBe(false)
 
