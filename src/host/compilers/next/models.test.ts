@@ -225,6 +225,10 @@ describe('the models of AWS Amplify', () => {
         'saveRide'
       ],
       [
+        "try { if (event.action === 'addRide') return putItem(table.rides, event.ride) } finally { console.log(event.ride) } await putItem(table.bikes, event.bike)",
+        'saveRide'
+      ],
+      [
         "if (event.ride) { if (event.action === 'addRide') return putItem(table.rides, event.ride); console.log(event.ride) } else { return null } await putItem(table.bikes, event.bike)",
         'saveRide'
       ]
