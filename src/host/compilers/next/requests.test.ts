@@ -282,6 +282,40 @@ describe('cloud functions and queues of AWS Amplify', () => {
     expect(waysWith('storeRide')).toEqual([...add, ...save])
   })
 
+  it('asks a handler that another one calls for everything when it has no case for the action', () => {
+    const waysWith = (type: string): string[] =>
+      waysOf(
+        graphOf({
+          ...AMPLIFY,
+          'amplify/functions/data/handler.ts': [
+            "import * as rides from './rides/handler'",
+            "import * as bikes from './bikes/handler'",
+            'export const handler = async (event) => {',
+            '  switch (event.type) {',
+            `    case '${type}': return rides.handler(event)`,
+            "    case 'bikes': return bikes.handler(event)",
+            '  }',
+            '}'
+          ],
+          'amplify/functions/data/rides/handler.ts': [
+            'export const handler = async (event) => {',
+            '  switch (event.action) {',
+            "    case 'create': return client.models.Ride.create(event.ride)",
+            '  }',
+            '}'
+          ],
+          'amplify/functions/data/bikes/handler.ts': ['export const handler = async (event) => {}'],
+          'lib/data.ts': [
+            ...AMPLIFY['lib/data.ts'].slice(0, 3),
+            `export async function createRide(ride) { return invoke({ type: '${type}', action: 'create', ride }) }`
+          ]
+        })
+      )
+    const file = 'amplify/functions/data/rides/handler.ts'
+    expect(waysWith('rides')).toEqual([`createRide requests handler -> ${file} handler`])
+    expect(waysWith('create')).toEqual([`createRide requests create -> ${file} handler`])
+  })
+
   it('leads to the handler too when a case gives its table to a helper', () => {
     const withCases = (...cases: string[]): string[] =>
       waysOf(

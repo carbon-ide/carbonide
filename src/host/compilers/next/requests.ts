@@ -448,7 +448,11 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
         const addAction = (from: CodeNode, action: string, at: ts.Node): void => {
           const found = forAction(handler, action)
           if (found) {
-            found.forEach((to) => add(from, kind, action, at, to))
+            for (const to of found) {
+              // Another handler has cases of its own. Without one for this action, it is asked for everything.
+              const isWhole = to.label === 'handler' && forAction(to, action) === null
+              add(from, kind, isWhole ? to.label : action, at, to)
+            }
           } else {
             add(from, kind, handler.label, at, handler)
           }
