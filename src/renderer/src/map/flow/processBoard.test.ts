@@ -333,6 +333,42 @@ describe('what makes a page work', () => {
     expect(cards).toContain('Load stats | Server')
   })
 
+  it('keeps an endpoint that the screen itself asks on the server, also when it shares a check with a function of the screen', () => {
+    const api = 'app/api/shop/route.ts'
+    const validate = uses('calls', 'validateOrder', 'lib/validate.ts')
+    const graph = graphWith([
+      codeNode('app/shop/page.tsx', 'ShopPage', [uses('shows', 'Form', 'components/Form.tsx')]),
+      codeNode('components/Form.tsx', 'Form', [uses('requests', 'POST', api), uses('passes', 'submit', 'components/Form.tsx')]),
+      codeNode('components/Form.tsx', 'submit', [validate], { exported: false, parent: 'fn:components/Form.tsx::Form:0' }),
+      codeNode(api, 'POST', [validate]),
+      codeNode('lib/validate.ts', 'validateOrder')
+    ])
+    const [, process] = boardOf(graph, SHOP).cards
+    const cards = cardsOf(boardOf(graph, process!.id)).join()
+    expect(cards).toContain('POST | Server')
+    expect(cards).toContain('Submit | Screen')
+  })
+
+  it('keeps what a server load and a function of the browser share on the screen', () => {
+    const listBikes = uses('calls', 'listBikes', 'lib/list.ts')
+    const view = 'components/View.tsx'
+    const graph = graphWith([
+      codeNode('app/shop/page.tsx', 'ShopPage', [uses('calls', 'loadBikes', 'lib/bikes.ts'), uses('shows', 'View', view)]),
+      moduleNode(view, { badges: ['client'] }),
+      codeNode(view, 'View', [uses('passes', 'refresh', view)]),
+      codeNode(view, 'refresh', [listBikes], { exported: false, parent: `fn:${view}::View:0` }),
+      codeNode('lib/bikes.ts', 'loadBikes', [listBikes]),
+      codeNode('lib/list.ts', 'listBikes')
+    ])
+    graph.data = { ...SHOP_DATA, uses: [{ from: 'fn:lib/list.ts::listBikes:0', model: 'Order', kind: 'reads', line: 4 }] }
+    const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, badges: ['server'] } : node))
+    const own = { ...graph, nodes }
+    const cards = cardsOf(boardOf(own, idOf(boardOf(own, SHOP), 'List bikes'))).join()
+    expect(cards).toContain('List bikes | Screen')
+    expect(cards).toContain('Refresh | Screen')
+    expect(cards).toContain('Load bikes | Server')
+  })
+
   it('shows the models that the functions of a screen and the screen itself use', () => {
     const graph = graphWith(shopCode())
     const toggle = 'fn:components/Panel.tsx::toggle:0'
