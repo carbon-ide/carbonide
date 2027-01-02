@@ -1,9 +1,15 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { largeProject, largeProjectWithParts } from '../src/host/compilers/next/large.fixtures.ts'
+import { fileURLToPath } from 'node:url'
+import { runnerImport } from 'vite'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** About 1,600 code files. The ones that are no page get more functions, so that they are as long as real ones. */
-export function makeLargeProject(target) {
+export async function makeLargeProject(target) {
+  // Through Vite, because Node reads TypeScript by itself only from 22.18 on.
+  const { module } = await runnerImport(join(root, 'src/host/compilers/next/large.fixtures.ts'), { root, configFile: false, logLevel: 'warn' })
+  const { largeProject, largeProjectWithParts } = module
   const files = [
     ['package.json', '{ "dependencies": { "next": "16.0.0" } }'],
     ['tsconfig.json', '{ "compilerOptions": { "paths": { "@/*": ["./*"] } } }'],

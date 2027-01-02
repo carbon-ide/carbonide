@@ -149,7 +149,7 @@ function start({ hasThread = true, write = console.log } = {}) {
   }
 }
 
-const project = path === MADE_UP ? makeLargeProject(join(temp, 'made-up')) : resolve(path)
+const project = path === MADE_UP ? await makeLargeProject(join(temp, 'made-up')) : resolve(path)
 
 /** The middle value, so one slow moment of the computer does not count. */
 const middle = (values) => [...values].sort((left, right) => left - right)[Math.floor(values.length / 2)].toFixed(0)

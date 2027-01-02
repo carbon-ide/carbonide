@@ -300,7 +300,7 @@ async function checkApp(program) {
 async function checkLarge(program) {
   const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'carbonide-check-')))
   const user = newUser(folder)
-  const project = makeLargeProject(join(user.projects, 'large'))
+  const project = await makeLargeProject(join(user.projects, 'large'))
   mkdirSync(user.data, { recursive: true })
   writeFileSync(join(user.data, 'carbonide-state.json'), JSON.stringify({ recentProjects: [project] }))
   const app = start(program, user)
