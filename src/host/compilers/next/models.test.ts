@@ -138,6 +138,19 @@ describe('the models of AWS Amplify', () => {
     })
   })
 
+  it('have no actions in an endpoint of `pages/api`, because a request to it names none', () => {
+    const { uses } = dataOf({
+      'pages/api/rides.ts': [
+        'export default async function handler(req, res) {',
+        '  switch (req.body.action) {',
+        "    case 'cancel': return res.json(await client.models.Ride.update(req.body.ride))",
+        '  }',
+        '}'
+      ]
+    })
+    expect(uses).toEqual([{ from: 'fn:pages/api/rides.ts::handler:0', model: 'Ride', kind: 'changes', line: 3 }])
+  })
+
   it('have no use where the table is not clear', () => {
     expect(
       usesIn(

@@ -6,6 +6,9 @@ export type CodeNode = GraphNode & { file: string; code: NonNullable<GraphNode['
 /** What a message calls the thing that the other side should do. */
 export const ACTION_NAMES = new Set(['action', 'operation', 'type'])
 
+/** Endpoints of the Pages Router. */
+export const PAGES_API = /^(src\/)?pages\/api[/.]/
+
 /** In the order of the code. A long sum is nested as deep as it is long, too deep to visit one part inside the other. */
 export function visit(root: ts.Node, see: (node: ts.Node) => void): void {
   const waiting = [root]

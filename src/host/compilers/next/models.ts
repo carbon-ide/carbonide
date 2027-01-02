@@ -1,6 +1,6 @@
 import * as ts from 'typescript'
 import type { DataModel, GraphNode, ModelField, ModelUse, ModelUseKind, ProjectData } from '../../../shared/graph'
-import { ACTION_NAMES, calledName, lineOf, nameOf, visit, type SourceCode } from './sourceCode'
+import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, visit, type CodeNode, type SourceCode } from './sourceCode'
 
 /**
  * The models of AWS Amplify, and the functions that read or change them. A function can use the client of Amplify, or a
@@ -112,6 +112,9 @@ function readModels({ sources, code }: Input): DataModel[] {
   }
   return [...models.values()].sort((a, b) => (a.name < b.name ? -1 : 1))
 }
+
+/** An endpoint can have the same name, but the text of a request to it is its address, so it names no action. */
+const isCloudHandler = ({ label, file }: CodeNode): boolean => label === 'handler' && !PAGES_API.test(file)
 
 /** What a `switch`, or an `if` with one text, looks at to find the action. Null for every other one. */
 function actionSubject(node: ts.Node): string | null {
@@ -302,7 +305,7 @@ function readUses({ sources, nodes, code, resolveFile }: Input, models: Readonly
         const use: ModelUse = { from: owner!.id, model: table.model, kind, line: lineOf(at) }
         const key = JSON.stringify(use)
         const known = uses.get(key)
-        const actions = owner!.label === 'handler' ? actionsAt(at) : null
+        const actions = isCloudHandler(owner!) ? actionsAt(at) : null
         // Two uses on one line count as one, which runs for the actions of both.
         if (actions && (!known || known.actions)) {
           use.actions = [...new Set([...(known?.actions ?? []), ...actions])].sort()
