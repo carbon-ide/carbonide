@@ -95,7 +95,7 @@ export function codeIndex(graph: Graph): CodeIndex {
   const children = new Map<string, string[]>()
   const users = new Map<string, { files: Set<string>; functions: Set<string> }>()
   const remote = new Set<string>()
-  /** Handlers that a request asks for an action. They do several things. */
+  /** Handlers that a request or a job asks for an action. They do several things. */
   const withActions = new Set<string>()
   for (const node of graph.nodes) {
     if (!isSymbol(node.kind) || node.file === null || node.parent === null) {
@@ -114,8 +114,8 @@ export function codeIndex(graph: Graph): CodeIndex {
       const kind = kindOf(nodes, node, use)
       if (kind === 'requests' || kind === 'starts') {
         remote.add(to)
-        // Without an action, the text of a request is the name of the handler.
-        if (kind === 'requests' && use.text !== nodes.get(to)?.label) {
+        // Without an action, the text is the name of the handler.
+        if (use.text !== nodes.get(to)?.label) {
           withActions.add(to)
         }
         // Only code that runs in the same place shows whether something is a tool.

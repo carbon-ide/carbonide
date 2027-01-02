@@ -431,7 +431,9 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
         }
         if (command === 'SendMessageCommand') {
           const queue = meant(functionNodeAt(sender), queuesBySetting)
-          add(sender, 'starts', queue ?? '', node, handlerOf(queue === null ? null : consumers.get(queue)))
+          const worker = handlerOf(queue === null ? null : consumers.get(queue))
+          // A queue asks for no action, so the text is the name of the handler.
+          add(sender, 'starts', worker?.label ?? '', node, worker)
           return
         }
         const handler = handlerOf(meant(functionNodeAt(sender), functionsBySetting) ?? meant(source, functionsBySetting))

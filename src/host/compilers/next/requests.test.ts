@@ -167,7 +167,7 @@ describe('cloud functions and queues of AWS Amplify', () => {
   }
   const WAYS = [
     'listAll requests list -> amplify/functions/data/handler.ts list',
-    'move starts moves -> amplify/functions/mover/handler.ts handler',
+    'move starts handler -> amplify/functions/mover/handler.ts handler',
     'startMove requests move -> amplify/functions/data/handler.ts move'
   ]
 
