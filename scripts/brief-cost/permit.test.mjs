@@ -20,6 +20,10 @@ it.each([
   `cd "app/(depot)" && for f in layout.tsx $(find bikes -name '*.tsx'); do echo "=== $f"; cat "$f"; done`,
   `find "app/(depot)" -name '*.tsx' -print0 | xargs -0 node ${SCRIPT} status`,
   'echo "$TMPDIR"',
+  `/bin/bash -lc "cat a.md && printf '\\\\n---FILES---\\\\n' && rg --files app/'(depot)'"`,
+  `/bin/bash -lc "cat \\"app/[id]/page.tsx\\""`,
+  'cat app/\\(shop\\)/page.tsx',
+  `F=$(find . -name '*.tsx' | sort); echo "$F" | while read -r f; do echo "=== $f"; cat "$f"; done`,
   'git status --short'
 ])('allows %s', (text) => expect(command(text)).toBe(true))
 
@@ -36,6 +40,12 @@ it.each([
   'echo x > $HOME/x',
   '$SHELL -c ls',
   'ls | xargs rm',
+  `PATH=${tmpdir()}; node ${SCRIPT} status a.ts`,
+  'a=1 npm install',
+  '/bin/bash -lc "echo \\$(whoami)"',
+  '/bin/bash -lc "echo \\`whoami\\`"',
+  '/bin/bash -lc "ls\\" && rm a.ts && \\"b"',
+  'while true; do ls; done',
   'find . $(echo -delete)',
   `cat <<EOF > ${draft}\n$(whoami)\nEOF`,
   'find . -name a.ts -delete',

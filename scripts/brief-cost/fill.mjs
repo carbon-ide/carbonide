@@ -141,7 +141,7 @@ export async function openProject(app, { root, runsDir, closed, adapters, home }
       const own = runs.filter((run) => !run.settled)
       return new Set([...app.writtenBriefs(new Map(), own).values()].flat())
     },
-    ask: async (prompt, provider, model) => {
+    ask: async (prompt, { provider, model, permissionMode }) => {
       Object.assign(state, { end: null, denied: [], tools: {}, texts: [] })
       const started = performance.now()
       const sent = await request({
@@ -151,6 +151,7 @@ export async function openProject(app, { root, runsDir, closed, adapters, home }
         folder: app.folderIdentity(root),
         prompt,
         provider,
+        permissionMode,
         ...(model ? { model } : {})
       })
       if (!sent.result?.ok) {
@@ -222,7 +223,7 @@ const plus = (left, right) => (left === null || right === null ? null : left + r
  * Asks until no brief is missing. `save` gets the record after each request, so nothing that was paid for is lost. It
  * never throws for what an agent does.
  */
-export async function fillBriefs(project, { meter, provider, model, record, save, log = () => undefined }) {
+export async function fillBriefs(project, { meter, provider, model, permissionMode, record, save, log = () => undefined }) {
   Object.assign(record, { status: 'running', requests: [], tokens: null, costUsd: null, ms: 0, calls: 0 })
   const end = (status, reason = null) => {
     Object.assign(record, { status, reason, endedAt: new Date().toISOString() })
@@ -232,6 +233,7 @@ export async function fillBriefs(project, { meter, provider, model, record, save
   try {
     let waiting = new Set()
     let acceptedAt = null
+    let emptyAnswers = 0
     for (;;) {
       const next = await project.nextRequest(waiting)
       if (!next && waiting.size === 0) {
@@ -248,7 +250,7 @@ export async function fillBriefs(project, { meter, provider, model, record, save
         continue
       }
       const places = countPlaces(next)
-      const { text, usagePause, ...turn } = await project.ask(next.prompt, provider, model)
+      const { text, usagePause, ...turn } = await project.ask(next.prompt, { provider, model, permissionMode })
       const usage = meter.take()
       record.requests.push({ ...places, ...turn, ...usage })
       const isFirst = record.requests.length === 1
@@ -268,8 +270,13 @@ export async function fillBriefs(project, { meter, provider, model, record, save
       }
       const before = waiting.size
       waiting = await project.waiting()
-      if (waiting.size === before) {
-        return end('incomplete', `The agent wrote no briefs for a request. It said: ${text.slice(-500)}`)
+      // An agent can end its turn before it wrote anything. A user asks once more then, and that costs too.
+      if (waiting.size > before) {
+        emptyAnswers = 0
+      } else if (emptyAnswers === 1) {
+        return end('incomplete', `The agent wrote no briefs for the same request twice. It said: ${text.slice(-500)}`)
+      } else {
+        emptyAnswers = 1
       }
     }
   } catch (error) {

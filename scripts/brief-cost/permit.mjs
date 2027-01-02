@@ -28,9 +28,13 @@ function isDraftPlace(path, closed) {
 /** The simple commands of a line with their words and the files they write to. Null when the line is not that simple. */
 function readCommand(plain) {
   const commands = [{ words: [], writes: [] }]
+  // A word is a row of parts in quotes, variables, signs with a backslash before them, and plain characters.
   const tokens =
-    /[ \t]*(?:(\n|&&|\|\||[;|])|(\d?>>?)(?:&(\d)|[ \t]*((?:"[^"$`\\]*"|'[^']*'|[^\s"'`$\\;|&<>()])+))|((?:"(?:[^"$`\\]|\$\w+|\$\{\w+\})*"|'[^']*'|\$\w+|\$\{\w+\}|[^\s"'`$\\;|&<>(){}])+))/y
-  const unquote = (word) => word.replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single)
+    /[ \t]*(?:(\n|&&|\|\||[;|])|(\d?>>?)(?:&(\d)|[ \t]*((?:"[^"$`\\]*"|'[^']*'|[^\s"'`$\\;|&<>()])+))|((?:"(?:[^"$`\\]|\\[^\n]|\$\w+|\$\{\w+\})*"|'[^']*'|\$\w+|\$\{\w+\}|\\[()[\] ]|[^\s"'`$\\;|&<>(){}])+))/y
+  const unquote = (word) =>
+    word.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'|\\(.)/g, (_, double, single, escaped) =>
+      double === undefined ? (single ?? escaped) : double.replace(/\\(["\\$`])/g, '$1')
+    )
   const line = plain.trim()
   while (tokens.lastIndex < line.length) {
     const found = tokens.exec(line)
@@ -70,13 +74,20 @@ function allowsCommand(text, folder, closed) {
       if (!writes.every((path) => path === '/dev/null' || isTemporary(path))) {
         return false
       }
-      if (name === 'for' || name === 'done') {
-        return name === 'for' ? /^\w+$/.test(args[0] ?? '') && args[1] === 'in' : args.length === 0
+      if (name === 'for') {
+        return args[1] === 'in'
+      }
+      if (name === 'while') {
+        return args[0] === 'read'
+      }
+      // A variable of its own. A longer name in capitals, such as PATH, can change what the other commands do.
+      if (name === 'done' || /^(?:[a-z]\w*|[A-Z])=/.test(name)) {
+        return args.length === 0
       }
       if (READS.has(name) && name !== 'sort') {
         return true
       }
-      if (/(?:^|\/)(?:ba|z)?sh$/.test(name)) {
+      if (/^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh$/.test(name)) {
         // Codex wraps each command in a shell.
         return /^-l?c$/.test(args[0] ?? '') && args.length === 2 && allowsCommand(args[1], folder, closed)
       }

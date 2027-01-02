@@ -28,7 +28,7 @@ export function plannedCases(projects, agents) {
  * Does the runs that the results do not have yet. `projects` is a list of `{ name, folder, source }`. Returns why it
  * stopped early, or null.
  */
-export async function measure(app, { projects, agents, runs, budgetUsd, model, file, countOnly = false, log = () => undefined, make = createAgent, home }) {
+export async function measure(app, { projects, agents, runs, budgetUsd, model, permissionMode = 'supervised', file, countOnly = false, log = () => undefined, make = createAgent, home }) {
   const results = readResults(file)
   const save = () => saveResults(file, results)
 
@@ -80,9 +80,9 @@ export async function measure(app, { projects, agents, runs, budgetUsd, model, f
         }
         delete results.skipped[provider]
         log(`${project.name} with ${provider}, run ${results.runs.filter(isOwn).length + 1}:`)
-        const entry = { project: project.name, agent: provider, startedAt: new Date().toISOString() }
+        const entry = { project: project.name, agent: provider, permissionMode, startedAt: new Date().toISOString() }
         results.runs.push(entry)
-        return fillBriefs(opened, { meter, provider, model, record: entry, save, log })
+        return fillBriefs(opened, { meter, provider, model, permissionMode, record: entry, save, log })
       })
       if (!record) {
         log(`${provider} is skipped. ${results.skipped[provider]}`)

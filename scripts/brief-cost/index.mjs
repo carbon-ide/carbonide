@@ -19,6 +19,7 @@ Each folder is a Next.js project in git, without changes. Codex and Cursor fill 
   --runs <number>     Complete runs for each project and agent, 2 by default
   --budget <dollars>  No new run starts once the Claude runs cost this much, 60 by default
   --model <id>        Instead of the model that the agent is set up with. Use it with one agent
+  --mode <name>       The permission mode: supervised by default, as in the app, or accept-edits
   --source <name=url> Where a project is from, for the report
   --out <file>        The results, docs/brief-cost.json by default. Runs in it are not done again`
 
@@ -37,6 +38,7 @@ try {
       runs: { type: 'string', default: '2' },
       budget: { type: 'string', default: '60' },
       model: { type: 'string' },
+      mode: { type: 'string', default: 'supervised' },
       source: { type: 'string', multiple: true, default: [] },
       out: { type: 'string', default: join(root, 'docs/brief-cost.json') }
     }
@@ -55,6 +57,7 @@ if (
   projects.some(({ name, folder }) => !/^[\w-]+$/.test(name) || !existsSync(folder)) ||
   agents.some((agent) => !AGENTS.includes(agent)) ||
   (values.model && agents.length > 1) ||
+  !['supervised', 'accept-edits'].includes(values.mode) ||
   !Number.isInteger(runs) ||
   !(budgetUsd >= 0)
 ) {
@@ -76,7 +79,17 @@ await build({
 const app = await import(pathToFileURL(join(outDir, 'app.mjs')).href)
 
 const file = resolve(values.out)
-const stopped = await measure(app, { projects, agents, runs, budgetUsd, model: values.model, file, countOnly: values.count, log: console.log })
+const stopped = await measure(app, {
+  projects,
+  agents,
+  runs,
+  budgetUsd,
+  model: values.model,
+  permissionMode: values.mode,
+  file,
+  countOnly: values.count,
+  log: console.log
+})
 const report = renderReport(readResults(file))
 writeFileSync(file.replace(/(\.json)?$/, '.tables.md'), `${report}\n`)
 console.log(`\n${report}`)

@@ -48,7 +48,7 @@ function draftFor(prompt) {
  * A Claude that writes the briefs with the real script, and that goes on counting in a resumed session. Each turn costs
  * a dollar. `turnEnds` can end a turn in another way.
  */
-function fakeClaude({ turnEnds = () => null } = {}) {
+function fakeClaude({ turnEnds = () => null, writesNothing = () => false } = {}) {
   const prompts = []
   const answers = []
   const sessions = new Map()
@@ -71,7 +71,7 @@ function fakeClaude({ turnEnds = () => null } = {}) {
     const decision = await options.canUseTool('Bash', input, { signal, toolUseID: 'call' })
     answers.push(decision.behavior)
     const otherEnd = turnEnds(prompts.length)
-    if (decision.behavior === 'allow' && !otherEnd) {
+    if (decision.behavior === 'allow' && !otherEnd && !writesNothing(prompts.length)) {
       writeFileSync(draft, JSON.stringify(draftFor(text)))
       const ran = spawnSync(process.execPath, [join(options.cwd, SCRIPT), 'write', draft], { cwd: options.cwd, encoding: 'utf8' })
       yield { ...base, type: 'user', uuid: `u-${prompts.length}`, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call', content: ran.stdout + ran.stderr }] } }
@@ -135,7 +135,7 @@ describe('measuring a first fill', () => {
     expect(existsSync(join(root, '.carbon/skills'))).toBe(false)
 
     const report = renderReport(results)
-    expect(report).toContain('| small | claude | claude-fake | 1 |')
+    expect(report).toContain('| small | claude | supervised | claude-fake | 1 |')
     expect(report).toContain(`$${turns.toFixed(2)}`)
 
     // A second call finds the run and starts no agent.
@@ -153,6 +153,18 @@ describe('measuring a first fill', () => {
     expect(runs).toHaveLength(1)
     expect(runs[0]).toMatchObject({ status: 'usage-limit', costUsd: 2 })
     expect(claude.prompts).toHaveLength(2)
+  }, 120_000)
+
+  it('asks once more when an agent wrote nothing, and stops when that does not help', async () => {
+    for (const [empty, status, count] of [[[1], 'complete', 3], [[1, 2], 'incomplete', 2]]) {
+      const file = join(tempFolder(), 'results.json')
+      const claude = fakeClaude({ writesNothing: (turn) => empty.includes(turn) })
+      expect(await start(makeBigProject(), file, claude.make(true))).toBeNull()
+      const [run] = readResults(file).runs
+      expect(run).toMatchObject({ status, costUsd: count })
+      expect(claude.prompts).toHaveLength(count)
+      expect(claude.prompts[1]).toBe(claude.prompts[0])
+    }
   }, 120_000)
 
   it('starts no run over the limit for the cost, and none without a login', async () => {

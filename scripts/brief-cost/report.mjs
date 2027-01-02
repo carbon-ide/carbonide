@@ -32,6 +32,7 @@ export function summarize(results) {
     return {
       project,
       agent,
+      modes: [...new Set(complete.map(({ permissionMode = 'supervised' }) => permissionMode))],
       models: [...new Set(complete.flatMap(({ models }) => models))],
       complete: complete.length,
       failed: runs.length - complete.length,
@@ -95,10 +96,11 @@ export function renderReport(results) {
     )
   )
   const totals = table(
-    ['Project', 'Agent', 'Model', 'Complete runs', 'Input', 'Cache writes', 'Cache reads', 'Output', 'Cost', 'Requests', 'Time'],
+    ['Project', 'Agent', 'Mode', 'Model', 'Complete runs', 'Input', 'Cache writes', 'Cache reads', 'Output', 'Cost', 'Requests', 'Time'],
     measured.map((entry) => [
       entry.project,
       entry.agent,
+      entry.modes.join(', '),
       entry.models.join(', ') || 'not reported',
       entry.complete,
       ...TOKEN_KINDS.map((kind) => show(entry.tokens[kind], count)),
