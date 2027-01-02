@@ -147,6 +147,54 @@ describe('requests to endpoints', () => {
     ).toEqual([])
   })
 
+  it('takes the method of a helper from the request inside it', () => {
+    const asking = (helper: string, ...calls: string[]): string[] =>
+      waysOf(
+        graphOf({
+          ...API,
+          'lib/http.ts': [
+            `export const askRequest = ${helper}`,
+            "export function sendRequest(url, init) { return fetch(url, { ...init, credentials: 'include' }) }"
+          ],
+          'lib/call.ts': ["import { askRequest } from './http'", 'export async function call(name, bike) {', ...calls, '}']
+        })
+      )
+        .filter((way) => way.startsWith('call'))
+        .map((way) => way.split(' ')[2]!)
+    const body = "method: 'POST', body: JSON.stringify(body)"
+    // Its own method counts, whatever it is called with.
+    for (const helper of [
+      `(url, body) => fetch(url, { ${body} })`,
+      "async (url, body) => { await fetch('/api/token'); return fetch(url, { ...(body ? { body } : {}), method: 'POST' }) }",
+      '(url, body) => axios.post(url, body)',
+      `(url, body) => sendRequest(url, { ${body} })`
+    ]) {
+      expect(asking(helper, "askRequest('/api/bikes', { name })"), helper).toEqual(['POST'])
+      expect(asking(helper, "askRequest('/api/bikes')"), helper).toEqual(['POST'])
+      expect(asking(helper, "askRequest('/api/bikes', bike)"), helper).toEqual(['POST'])
+    }
+    // One that hands its options on is a GET without a method.
+    for (const helper of [
+      '(url, options) => fetch(url, options)',
+      '(url, options = {}) => sendRequest(url, { ...options, headers: {} })',
+      "(url, { method = 'GET', body } = {}) => fetch(url, { method, body })",
+      "(url, options) => fetch(url, { method: options?.method ?? 'GET' })"
+    ]) {
+      expect(asking(helper, "askRequest('/api/bikes')", "askRequest('/api/bikes', { method: 'POST' })"), helper).toEqual(['GET', 'POST'])
+      expect(asking(helper, "askRequest('/api/bikes', { cache: 'no-store' })"), helper).toEqual(['GET'])
+      expect(asking(helper, "askRequest('/api/bikes', bike)"), helper).toEqual([])
+    }
+    expect(asking("(url, method = 'POST') => fetch(url, { method })", "askRequest('/api/bikes')")).toEqual(['POST'])
+    // It is not clear which method these have.
+    for (const helper of [
+      "(url, body) => fetch(url, { method: body ? 'POST' : 'GET' })",
+      '(url, body) => fetch(url, optionsFor(body))',
+      "(url, body) => body ? fetch(url, { method: 'POST' }) : fetch(url)"
+    ]) {
+      expect(asking(helper, "askRequest('/api/bikes', { name })", "askRequest('/api/bikes')"), helper).toEqual([])
+    }
+  })
+
   it('reads a file with a very long sum', () => {
     const sum = Array<string>(20000).fill('1').join(' + ')
     expect(calling("await fetch('/api/bikes')", `return ${sum}`)).toEqual(['call requests GET /api/bikes -> app/api/bikes/route.ts GET'])
