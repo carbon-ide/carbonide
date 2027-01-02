@@ -49,7 +49,6 @@ import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { createChatHost } from './chat'
 import { readChatCatalog, readProjectFolder } from './chat-catalog'
 import { createCheckpoints } from './checkpoints'
-import type { SourceHashes } from './graph/sourceHash'
 import type { MapStore } from './map-store'
 import { createMapWork, type LoadMap, type MapLoadResult, type MapRest, type MapWork } from './map-work'
 import type { ConnectMcp } from './mcp-client'
@@ -164,7 +163,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
   handleRequest(request: HostRequest, receivedAt?: number): Promise<void>
   notifyChanged(root: string, paths: string[]): void
-  getSourceHashes(): Promise<SourceHashes | null>
   saveBriefs(request: SaveBriefsRequest): Promise<SaveBriefsResult>
   /** Ends the agent sessions, and kills the agent processes that do not end by themselves in a short time. */
   stop(): Promise<void>
@@ -446,11 +444,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     published = null
     mapWork.clear()
     noteGraphSettled()
-  }
-
-  /** Hashes of the published graph. A call before the background work is done finishes it at once. */
-  async function getSourceHashes(): Promise<SourceHashes | null> {
-    return (await published?.rest.hashes()) ?? null
   }
 
   /**
@@ -1642,7 +1635,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     attachPort,
     handleRequest,
     notifyChanged: (root, paths) => notifyChanged(root, paths),
-    getSourceHashes,
     saveBriefs: async (request) =>
       graphSnapshot?.outdated
         ? { ok: false, error: MAP_OUTDATED }
