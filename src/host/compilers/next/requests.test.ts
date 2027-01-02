@@ -249,6 +249,39 @@ describe('cloud functions and queues of AWS Amplify', () => {
     ])
   })
 
+  it('leaves out what a case for several actions calls only for another one', () => {
+    const waysWith = (only: string): string[] =>
+      waysOf(
+        graphOf({
+          ...AMPLIFY,
+          'amplify/functions/data/handler.ts': [
+            'export const handler = async (event) => {',
+            '  switch (event.action) {',
+            "    case 'addRide':",
+            "    case 'saveRide':",
+            '      await storeRide(event.ride)',
+            '      await checkRide(event.ride)',
+            `      if (event.action === 'addRide') await ${only}(event.ride)`,
+            '      return null',
+            '  }',
+            '}',
+            ...['storeRide', 'checkRide', 'notifyOwner'].map((name) => `async function ${name}(ride) {}`)
+          ],
+          'lib/data.ts': [
+            ...AMPLIFY['lib/data.ts'].slice(0, 3),
+            "export async function add() { return invoke({ action: 'addRide' }) }",
+            "export async function save() { return invoke({ action: 'saveRide' }) }"
+          ]
+        })
+      )
+    const way = (from: string, to: string): string => `${from} -> amplify/functions/data/handler.ts ${to}`
+    const save = [way('save requests saveRide', 'checkRide'), way('save requests saveRide', 'storeRide')]
+    const add = [way('add requests addRide', 'checkRide'), way('add requests addRide', 'storeRide')]
+    expect(waysWith('notifyOwner')).toEqual([add[0], way('add requests addRide', 'notifyOwner'), add[1], ...save])
+    // What the action calls itself stays, also when the other one calls it once more.
+    expect(waysWith('storeRide')).toEqual([...add, ...save])
+  })
+
   it('leads to the handler too when a case gives its table to a helper', () => {
     const withCases = (...cases: string[]): string[] =>
       waysOf(

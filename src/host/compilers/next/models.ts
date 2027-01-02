@@ -171,7 +171,7 @@ function actionsOfCase(clause: ts.CaseClause): string[] | null {
 }
 
 /** The only actions that some code of a handler runs for. Null when it can run for any. */
-function actionsAt(node: ts.Node): string[] | null {
+export function actionsAt(node: ts.Node): string[] | null {
   let found: string[] | null = null
   let child = node
   for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {

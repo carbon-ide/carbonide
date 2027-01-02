@@ -1,6 +1,7 @@
 import { posix } from 'node:path'
 import * as ts from 'typescript'
 import type { GraphNode, ModelUse, NodeUse } from '../../../shared/graph'
+import { actionsAt } from './models'
 import type { Structural } from './routes'
 import { ACTION_NAMES, calledName, lineOf, nameOf, PAGES_API, visit, type CodeNode, type SourceCode } from './sourceCode'
 
@@ -339,6 +340,8 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
     const forAction = (handler: CodeNode, action: string): CodeNode[] | null => {
       const all = functionNodeAt(handler)
       const own = new Set<ts.Node>()
+      /** Calls inside the case that only run for other actions. They say nothing about this one. */
+      const skipped = new Set<ts.Node>()
       let hasCase = false
       /** Whether the case sends a command or uses a model itself, next to what it calls. */
       let worksHere = false
@@ -348,7 +351,9 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
         worksHere ||= modelUses.some(({ from, line }) => from === handler.id && line >= lineOf(node) && line <= end)
         visit(node, (child) => {
           if (ts.isCallExpression(child)) {
-            own.add(child)
+            const actions = actionsAt(child)
+            const isOther = actions !== null && !actions.includes(action)
+            ;(isOther ? skipped : own).add(child)
           }
           worksHere ||= ts.isNewExpression(child)
             ? /Command$/.test(calledName(child.expression) ?? '')
@@ -381,7 +386,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       /** Whether the case also calls something that is no function of the project, such as a client. */
       let hasOthers = false
       visit(all, (node) => {
-        if (!ts.isCallExpression(node)) {
+        if (!ts.isCallExpression(node) || skipped.has(node)) {
           return
         }
         const called = calledBy(handler, node.expression.getText())
