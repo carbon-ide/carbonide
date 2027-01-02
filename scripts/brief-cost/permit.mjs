@@ -47,8 +47,8 @@ const mayUse = (name) => isOwnName(name) || name === 'TMPDIR' || name === 'PWD'
 
 /**
  * Reads a line as the shell does. Gives its simple commands with their words and the files they write to, and the lines
- * in each `$(…)`. Null when the line has anything else. A word is `isOpen` when a variable, a `$(…)` or a pattern at its
- * start can turn it into any text, also into an option.
+ * in each `$(…)`. Null when the line has anything else. A word is `isFixed` when the command surely gets this text. It is
+ * `isOpen` when the shell can turn it into an option.
  */
 function readCommand(text) {
   let at = 0
@@ -75,11 +75,12 @@ function readCommand(text) {
   }
 
   function readWord(inner) {
-    const word = { text: '', isOpen: false, hasPattern: false }
+    const word = { text: '', isOpen: false, isFixed: true }
     const addVariable = () => {
       const variable = readVariable(inner)
       word.text += variable ?? ''
       word.isOpen = true
+      word.isFixed = false
       return variable !== null
     }
     for (const start = at; ; ) {
@@ -90,8 +91,8 @@ function readCommand(text) {
           // A comment, where quotes mean nothing.
           return null
         }
-        word.isOpen ||= word.text === '' && /^[*?[]/.test(plain[0])
-        word.hasPattern ||= /[*?[]/.test(plain[0])
+        // Shells give a meaning to other characters, such as `*`, `~` and `!`. In zsh, `=node` is the path of `node`.
+        word.isFixed &&= /^[\w./:,@%+=-]+$/.test(plain[0]) && !(word.text === '' && plain[0].startsWith('='))
         word.text += plain[0]
       } else if (single) {
         word.text += single[1]
@@ -111,6 +112,8 @@ function readCommand(text) {
       } else {
         const escaped = take(/\\([()[\] ])/y)
         if (!escaped) {
+          // A pattern can become the name of a file that the agent created, and that name can be an option.
+          word.isOpen ||= !word.isFixed && /^[-*?[]/.test(word.text)
           return at > start ? word : null
         }
         word.text += escaped[1]
@@ -196,7 +199,7 @@ function foldersOf(commands, folders) {
     isRepeated ||= ['for', 'while'].includes(name?.text)
     if (name?.text === 'cd') {
       const [target] = args
-      if (isRepeated || args.length !== 1 || target.isOpen || target.hasPattern || /^[-~]/.test(target.text)) {
+      if (isRepeated || args.length !== 1 || !target.isFixed || /^[-+]/.test(target.text)) {
         return null
       }
       all = [...new Set([...all, ...all.map((folder) => resolve(folder, target.text))])]
@@ -212,8 +215,7 @@ function allowsCommands(commands, { folders: before, project, closed }) {
     return false
   }
   const isScript = ({ text }) => folders.every((folder) => follow(folder, text) === real(join(project, SCRIPT)))
-  const isDraft = ({ text, isOpen, hasPattern }) =>
-    !isOpen && !hasPattern && !text.startsWith('~') && folders.every((folder) => isDraftPlace(follow(folder, text), closed))
+  const isDraft = ({ text, isFixed }) => isFixed && folders.every((folder) => isDraftPlace(follow(folder, text), closed))
 
   /** A word that names something outside of the project and the temporary folder. */
   function leadsOut({ text }) {
@@ -238,8 +240,7 @@ function allowsCommands(commands, { folders: before, project, closed }) {
     const texts = args.map(({ text }) => text)
     if (
       !inner.every((list) => allowsCommands(list, { folders, project, closed })) ||
-      // In zsh, `>! file` writes to `file`.
-      !writes.every((word) => word.text === '/dev/null' || (!word.text.startsWith('!') && isDraft(word)))
+      !writes.every((word) => word.text === '/dev/null' || isDraft(word))
     ) {
       return false
     }
@@ -248,7 +249,7 @@ function allowsCommands(commands, { folders: before, project, closed }) {
     }
     if (/^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh$/.test(name)) {
       // Codex wraps each command in a shell. The outer shell must not change the text first.
-      const line = commands.length === 1 && args.length === 2 && /^-l?c$/.test(texts[0]) && !args[1].isOpen ? readCommand(texts[1].trim()) : null
+      const line = commands.length === 1 && args.length === 2 && /^-l?c$/.test(texts[0]) && args[1].isFixed ? readCommand(texts[1].trim()) : null
       return line !== null && allowsCommands(line, { folders, project, closed })
     }
     const areSeparators = name === 'tr' || name === 'cut'
@@ -270,24 +271,11 @@ function allowsCommands(commands, { folders: before, project, closed }) {
     }
     if (name === 'printf') {
       // `-v` names a variable. zsh also calculates numbers, and that can run a command.
-      // A pattern can also become the name of a file with `%d` in it.
-      return args.length > 0 && !args[0].isOpen && !args[0].hasPattern && !texts[0].startsWith('-') && !texts[0].replace(/%%|%-?\d*[sbq]/g, '').includes('%')
+      return args.length > 0 && args[0].isFixed && !texts[0].startsWith('-') && !texts[0].replace(/%%|%-?\d*[sbq]/g, '').includes('%')
     }
-    // The checks below look at the words, so they have to be the ones that the command gets.
-    // A pattern after `-` can become an option, because the agent can create a file with that name.
-    if (words.some(({ text, isOpen, hasPattern }) => isOpen || (hasPattern && text.startsWith('-')))) {
+    // The checks below look for options, so no other word may become one.
+    if (words.some(({ isOpen }) => isOpen)) {
       return false
-    }
-    if (name === 'test') {
-      // zsh also calculates the numbers of `-t` and of comparisons such as `-eq`.
-      return !texts.some((text) => /^-(?:[vt]|eq|ne|[lg][te])$/.test(text) || /[$`]/.test(text))
-    }
-    if (name === 'file') {
-      // It can save a compiled list of file types.
-      return !texts.some((text) => /^-(?:\w*C|-c)/.test(text))
-    }
-    if (name === 'mktemp') {
-      return args.every((word) => /^-[dqu]+$/.test(word.text) || (!word.text.startsWith('-') && isDraft(word)))
     }
     if (name === 'xargs') {
       const [program, ...rest] = texts[0] === '-0' ? args.slice(1) : args

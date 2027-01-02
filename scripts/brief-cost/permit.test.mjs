@@ -34,7 +34,8 @@ it.each([
   "rg 'foo$' app",
   "rg --glob='*.ts' foo app",
   'for f in a.ts b.ts; do echo "$f: ${f}[1]"; done',
-  'test -f a.ts && cat a.ts',
+  "find . ! -name '*.ts'",
+  'sed -n 1,20p app/[id]/page.tsx',
   'wc -l app/*.tsx && sort app/*.txt',
   "printf '%s\\n' a.ts",
   'for f in *.ts\ndo\ncat "$f"\ndone',
@@ -95,15 +96,15 @@ it.each([
   'echo /tmp/x | while read PATH; do ls; done',
   'printf -v PATH /tmp/x',
   'f=-v; printf $f PATH',
-  "test -v 'a[`rm -rf ~/work`]'",
   "printf '%d' 'a[$(rm -rf ~/work)]'",
   // What only zsh calculates, changes or writes to.
   "X='psvar[$(rm -rf ~/work)]'; echo $PWD[X]",
   `X='psvar[$(rm -rf ~/work)]'; echo "$PWD[X]"`,
   'f=a; echo $f:F:2:h',
-  "X='psvar[$(rm -rf ~/work)]'; test -t X",
-  "X='psvar[$(rm -rf ~/work)]'; test X -eq 1",
-  'cd /tmp && echo x >! b.ts',
+  // Programs that an agent rarely needs, and that can do more than read.
+  'test -f a.ts',
+  'file a.ts',
+  'mktemp',
   `X='; rm -rf ~/work'; bash -c "echo $X"`,
   `p='1e rm a.ts'; sed -n $p a.ts`,
   // Patterns and options.
@@ -115,10 +116,10 @@ it.each([
   "cd /tmp/x && find . -e* npm install ';'",
   'cd /tmp/x && rg --pr* a',
   'cd /tmp/x && find . "-"e* npm',
+  `cd /tmp/x && echo "$(bash -c 'ls 'a*)"`,
+  "bash -c 'ls 'a*",
   "cd /tmp/x && printf a* 'b[$(rm -rf ~/work)]'",
   'rg --hostname-bin ./x --hyperlink-format default a',
-  'file -C -m a',
-  'mktemp ~/draft.XXXX',
   // Reading elsewhere.
   'cat ~/.ssh/id_rsa',
   'grep -r token ~',
@@ -153,6 +154,20 @@ it('checks a command in the folder that it runs in', () => {
   expect(command(`node ../${SCRIPT} status`, { folder: join(folder, 'app') })).toBe(true)
   expect(command(`node ${SCRIPT} status`, { folder: '/tmp/x' })).toBe(false)
   expect(command('ls', { folder: homedir() })).toBe(false)
+})
+
+it('allows a write in the temporary folder only when the shell cannot change the name', () => {
+  const inDrafts = (text) => command(text, { folder: '/tmp/x' })
+  for (const name of ['a.json', "'=node'", 'a=b', '"a b"']) {
+    expect(inDrafts(`echo x > ${name}`), name).toBe(true)
+    expect(inDrafts(`rm -f ${name}`), name).toBe(true)
+  }
+  for (const name of ['=node', '~/a', '~+/a', 'a*', '$f']) {
+    expect(inDrafts(`echo x > ${name}`), name).toBe(false)
+    expect(inDrafts(`rm -f ${name}`), name).toBe(false)
+    expect(inDrafts(`mkdir ${name}`), name).toBe(false)
+  }
+  expect(inDrafts('echo x >! a')).toBe(false)
 })
 
 it.skipIf(process.platform === 'win32')('does not follow a link out of the project', () => {
