@@ -279,6 +279,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
   const ownFunctions = new Set(hub.flatMap((id) => children.get(id) ?? []))
   const usedByHub = hub.flatMap((id) => linksOf(index, id))
   const used = new Set(usedByHub.map(({ to }) => to))
+  /** What the page or the screen uses itself. A function that is only written inside it does not count. */
+  const usedItself = new Set([...beforeScreen, ...usedByHub.flatMap(({ kind, to }) => (kind === 'inside' ? [] : [to]))])
   /** What the screen asks for itself, outside of its functions. */
   const answers = new Set(usedByHub.filter(isRemote).map(({ to }) => to))
   /** Functions that share a helper are one process, and it can begin in both places. */
@@ -340,8 +342,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
     }
     for (const id of added) {
       entries.add(id)
-      // What only the server part needs runs there too. A seed is also used by the page or the screen itself.
-      if (!seeds.includes(id) && owners.get(id)!.every((entry) => startOf(entry) === 'Server')) {
+      // What only the server part needs runs there too, unless the page or the screen also uses it itself.
+      if (!usedItself.has(id) &&owners.get(id)!.every((entry) => startOf(entry) === 'Server')) {
         onServer.add(id)
       }
     }

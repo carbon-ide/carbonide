@@ -333,6 +333,25 @@ describe('what makes a page work', () => {
     expect(cards).toContain('Load stats | Server')
   })
 
+  it('keeps a function written inside a server page on the server when two others inside it share it', () => {
+    const cardsFor = (file: string, owner: string): string[] => {
+      const inside = { exported: false, parent: `fn:${file}::${owner}:0` }
+      const listBikes = uses('calls', 'listBikes', file)
+      const graph = graphWith([
+        codeNode(file, owner, [uses('calls', 'countFree', file), uses('calls', 'findLate', file)]),
+        ...(owner === 'ShopPage' ? [] : [codeNode(file, 'ShopPage')]),
+        codeNode(file, 'listBikes', [], inside),
+        codeNode(file, 'countFree', [listBikes], inside),
+        codeNode(file, 'findLate', [listBikes], inside)
+      ])
+      graph.data = { ...SHOP_DATA, uses: [{ from: `fn:${file}::listBikes:0`, model: 'Order', kind: 'reads', line: 4 }] }
+      const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, file, badges: ['server'] } : node))
+      return cardsOf(boardOf({ ...graph, nodes }, SHOP))
+    }
+    expect(cardsFor('app/shop/page.tsx', 'ShopPage')).toContain('List bikes | Server | 3 steps')
+    expect(cardsFor('pages/shop.tsx', 'getServerSideProps')).toContain('List bikes | Server | 3 steps')
+  })
+
   it('keeps an endpoint that the screen itself asks on the server, also when it shares a check with a function of the screen', () => {
     const api = 'app/api/shop/route.ts'
     const validate = uses('calls', 'validateOrder', 'lib/validate.ts')
