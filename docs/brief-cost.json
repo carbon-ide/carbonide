@@ -1,7 +1,7 @@
 {
   "projects": {
     "small": {
-      "source": "fixtures/bike-depot of this repository",
+      "source": "fixtures/bike-depot",
       "commit": "8e5f331585879d25be3c1ac3c3f3a7413d9a2c24",
       "codeFiles": 63,
       "briefs": 152,
@@ -9,6 +9,16 @@
       "groups": 18,
       "requests": 5,
       "symbols": 71
+    },
+    "medium": {
+      "source": "https://github.com/shadcn-ui/taxonomy",
+      "commit": "298a8857c7128a0d121e7f699dfd729f23b3966d",
+      "codeFiles": 131,
+      "briefs": 299,
+      "files": 149,
+      "groups": 28,
+      "requests": 9,
+      "symbols": 122
     }
   },
   "skipped": {
@@ -771,6 +781,573 @@
       "version": null,
       "reason": "The agent wrote no briefs for the same request twice. It said: \n\nThese files were reported missing in the prior status check. I’ll reread their current contents and write their briefs, then verify the status.\n\nI reviewed the 20 files, but haven’t written the briefs. The previous request already found them missing, so they still need to be written.",
       "endedAt": "2027-01-02T04:59:38.277Z"
+    },
+    {
+      "project": "medium",
+      "agent": "claude",
+      "permissionMode": "supervised",
+      "startedAt": "2027-01-02T05:12:20.623Z",
+      "status": "complete",
+      "requests": [
+        {
+          "briefs": 47,
+          "files": 20,
+          "groups": 0,
+          "ms": 56622,
+          "error": null,
+          "denied": [
+            "Bash: F=(app/\\(auth\\)/layout.tsx app/\\(auth\\)/{login,register}/page.tsx app/\\(dashboard\\)/dashboard/{layout,page,loading}.tsx app/\\(dashboard\\)/dashboard/{billing,settings}/{page,loading}.tsx app/\\(docs\\)/layout.tsx app/\\(docs\\)/{docs,guides}/layout.tsx \"app/(docs)/docs/[[...slug]]/page.tsx\" \"app/(d"
+          ],
+          "tools": {
+            "Bash": 6,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 2263,
+            "cacheWrite": 72933,
+            "cacheRead": 480617,
+            "output": 7446
+          },
+          "costUsd": 0.8283670999999999,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 8,
+          "largestContext": 85925
+        },
+        {
+          "briefs": 44,
+          "files": 20,
+          "groups": 0,
+          "ms": 47970,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 12,
+            "cacheWrite": 48024,
+            "cacheRead": 661285,
+            "output": 6440
+          },
+          "costUsd": 0.645297,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 133949
+        },
+        {
+          "briefs": 34,
+          "files": 20,
+          "groups": 0,
+          "ms": 41747,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 551,
+            "cacheWrite": 34821,
+            "cacheRead": 1046725,
+            "output": 5503
+          },
+          "costUsd": 0.6001770000000002,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 168770
+        },
+        {
+          "briefs": 44,
+          "files": 20,
+          "groups": 0,
+          "ms": 46291,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 551,
+            "cacheWrite": 37978,
+            "cacheRead": 1297786,
+            "output": 6255
+          },
+          "costUsd": 0.6906851999999994,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 206748
+        },
+        {
+          "briefs": 30,
+          "files": 20,
+          "groups": 0,
+          "ms": 43189,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 551,
+            "cacheWrite": 48625,
+            "cacheRead": 1597572,
+            "output": 5730
+          },
+          "costUsd": 0.8253183999999996,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 255373
+        },
+        {
+          "briefs": 33,
+          "files": 20,
+          "groups": 0,
+          "ms": 42692,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 551,
+            "cacheWrite": 34474,
+            "cacheRead": 1895145,
+            "output": 5647
+          },
+          "costUsd": 0.7699650000000005,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 289847
+        },
+        {
+          "briefs": 30,
+          "files": 20,
+          "groups": 0,
+          "ms": 42942,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 551,
+            "cacheWrite": 42979,
+            "cacheRead": 2162192,
+            "output": 5694
+          },
+          "costUsd": 0.8923543999999985,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 332826
+        },
+        {
+          "briefs": 20,
+          "files": 9,
+          "groups": 11,
+          "ms": 62384,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 5,
+            "Read": 9,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 2284,
+            "cacheWrite": 80964,
+            "cacheRead": 2156753,
+            "output": 8079
+          },
+          "costUsd": 1.2497786000000008,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 366804
+        },
+        {
+          "briefs": 17,
+          "files": 0,
+          "groups": 17,
+          "ms": 37169,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Read": 1,
+            "Bash": 5,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 545,
+            "cacheWrite": 34938,
+            "cacheRead": 288066,
+            "output": 4862
+          },
+          "costUsd": 0.43653720000000007,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 3,
+          "largestContext": 98149
+        }
+      ],
+      "tokens": {
+        "input": 7859,
+        "cacheWrite": 435736,
+        "cacheRead": 11586141,
+        "output": 55656
+      },
+      "costUsd": 6.938479899999999,
+      "ms": 421006,
+      "calls": 53,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-6"
+      ],
+      "version": "2.1.358",
+      "context": {
+        "added": {
+          "start": 36840,
+          "request": 9410,
+          "answers": 37836,
+          "skills": 4361,
+          "hidden": 129445,
+          "script": 25742,
+          "code": 158894,
+          "other": 493
+        },
+        "held": {
+          "start": 1799420,
+          "request": 177637,
+          "answers": 837961,
+          "skills": 155654,
+          "hidden": 3333694,
+          "script": 635061,
+          "code": 3253245,
+          "other": 10061
+        }
+      },
+      "reason": null,
+      "endedAt": "2027-01-02T05:19:25.254Z"
+    },
+    {
+      "project": "medium",
+      "agent": "claude",
+      "permissionMode": "supervised",
+      "startedAt": "2027-01-02T05:19:26.060Z",
+      "status": "complete",
+      "requests": [
+        {
+          "briefs": 47,
+          "files": 20,
+          "groups": 0,
+          "ms": 54689,
+          "error": null,
+          "denied": [
+            "Bash: for f in \"app/(auth)/layout.tsx\" \"app/(auth)/login/page.tsx\" \"app/(auth)/register/page.tsx\" app/\\(dashboard\\)/dashboard/{layout,page,loading,billing/page,billing/loading,settings/page,settings/loading}.tsx; do echo \"=== $f\"; cat \"$f\"; done",
+            "Bash: for f in \"app/(docs)/docs/layout.tsx\" \"app/(docs)/guides/layout.tsx\" \"app/(docs)/layout.tsx\" \"app/(docs)/docs/[[...slug]]/page.tsx\" \"app/(docs)/guides/[...slug]/page.tsx\" \"app/(docs)/guides/page.tsx\" \"app/(editor)/editor/layout.tsx\" \"app/(editor)/editor/[postId]/\"{page,loading,not-found}.tsx; "
+          ],
+          "tools": {
+            "Bash": 6,
+            "Read": 21,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 2259,
+            "cacheWrite": 73575,
+            "cacheRead": 355983,
+            "output": 7599
+          },
+          "costUsd": 0.8116397999999999,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 6,
+          "largestContext": 86567
+        },
+        {
+          "briefs": 44,
+          "files": 20,
+          "groups": 0,
+          "ms": 48668,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 10,
+            "cacheWrite": 48100,
+            "cacheRead": 566850,
+            "output": 6643
+          },
+          "costUsd": 0.6310700000000001,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 5,
+          "largestContext": 134667
+        },
+        {
+          "briefs": 34,
+          "files": 20,
+          "groups": 0,
+          "ms": 43179,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 549,
+            "cacheWrite": 35112,
+            "cacheRead": 906594,
+            "output": 5818
+          },
+          "costUsd": 0.5807708,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 5,
+          "largestContext": 169779
+        },
+        {
+          "briefs": 44,
+          "files": 20,
+          "groups": 0,
+          "ms": 46157,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 549,
+            "cacheWrite": 38197,
+            "cacheRead": 1124318,
+            "output": 6254
+          },
+          "costUsd": 0.6577156000000004,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 5,
+          "largestContext": 207976
+        },
+        {
+          "briefs": 30,
+          "files": 20,
+          "groups": 0,
+          "ms": 42816,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 549,
+            "cacheWrite": 48572,
+            "cacheRead": 1386214,
+            "output": 5704
+          },
+          "costUsd": 0.7820947999999999,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 5,
+          "largestContext": 256548
+        },
+        {
+          "briefs": 33,
+          "files": 20,
+          "groups": 0,
+          "ms": 41655,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 549,
+            "cacheWrite": 34396,
+            "cacheRead": 1635011,
+            "output": 5627
+          },
+          "costUsd": 0.7169061999999999,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 5,
+          "largestContext": 290944
+        },
+        {
+          "briefs": 30,
+          "files": 20,
+          "groups": 0,
+          "ms": 41717,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 20,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 549,
+            "cacheWrite": 42867,
+            "cacheRead": 1866973,
+            "output": 5608
+          },
+          "costUsd": 0.8306866000000008,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 5,
+          "largestContext": 333811
+        },
+        {
+          "briefs": 20,
+          "files": 9,
+          "groups": 11,
+          "ms": 82899,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 4,
+            "Read": 9,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 5474,
+            "cacheWrite": 80537,
+            "cacheRead": 1290478,
+            "output": 11318
+          },
+          "costUsd": 1.1506476,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 5,
+          "largestContext": 337197
+        },
+        {
+          "briefs": 17,
+          "files": 0,
+          "groups": 17,
+          "ms": 53929,
+          "error": null,
+          "denied": [],
+          "tools": {
+            "Bash": 3,
+            "Read": 21,
+            "Write": 1
+          },
+          "tokens": {
+            "input": 547,
+            "cacheWrite": 37314,
+            "cacheRead": 541497,
+            "output": 7251
+          },
+          "costUsd": 0.5540194000000014,
+          "models": [
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
+          ],
+          "calls": 4,
+          "largestContext": 130691
+        }
+      ],
+      "tokens": {
+        "input": 11035,
+        "cacheWrite": 438670,
+        "cacheRead": 9673918,
+        "output": 61822
+      },
+      "costUsd": 6.715550800000003,
+      "ms": 455709,
+      "calls": 45,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-6"
+      ],
+      "version": "2.1.358",
+      "context": {
+        "added": {
+          "start": 36932,
+          "request": 9410,
+          "answers": 38538,
+          "skills": 3550,
+          "code": 139842,
+          "hidden": 124253,
+          "script": 26544,
+          "other": 457
+        },
+        "held": {
+          "start": 1443907,
+          "request": 144381,
+          "answers": 716728,
+          "skills": 132841,
+          "code": 2656150,
+          "hidden": 2673914,
+          "script": 513687,
+          "other": 7959
+        }
+      },
+      "reason": null,
+      "endedAt": "2027-01-02T05:27:05.274Z"
     }
   ]
 }
