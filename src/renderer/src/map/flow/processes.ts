@@ -94,6 +94,8 @@ export function codeIndex(graph: Graph): CodeIndex {
   const children = new Map<string, string[]>()
   const users = new Map<string, { files: Set<string>; functions: Set<string> }>()
   const remote = new Set<string>()
+  /** Handlers that a request asks for an action. They do several things. */
+  const withActions = new Set<string>()
   for (const node of graph.nodes) {
     if (!isSymbol(node.kind) || node.file === null || node.parent === null) {
       continue
@@ -111,6 +113,10 @@ export function codeIndex(graph: Graph): CodeIndex {
       const kind = kindOf(nodes, node, use)
       if (kind === 'requests' || kind === 'starts') {
         remote.add(to)
+        // Without an action, the text of a request is the name of the handler.
+        if (kind === 'requests' && use.text !== nodes.get(to)?.label) {
+          withActions.add(to)
+        }
         // Only code that runs in the same place shows whether something is a tool.
         continue
       }
@@ -138,9 +144,9 @@ export function codeIndex(graph: Graph): CodeIndex {
     const { id, code } = node
     // The entry of a cloud function that hands out work can do many things. Each belongs to the request that asks for it.
     const isEntry = isHandler(node) && remote.has(id)
-    // A tool that a request leads to says nothing about the other handlers that call it.
+    // A tool that a request leads to says nothing about the other handlers that call it, unless they have actions too.
     const isHandedOut = (to: string | null): boolean =>
-      to !== null && to !== id && remote.has(to) && !everyday.has(to) && !isShared(to)
+      to !== null && to !== id && remote.has(to) && !everyday.has(to) && (withActions.has(id) || !isShared(to))
     const handsOut = isEntry && code?.uses.some(({ kind, to }) => kind === 'calls' && isHandedOut(to)) === true
     const links = new Map<string, Link>()
     for (const child of handsOut ? [] : (children.get(id) ?? [])) {

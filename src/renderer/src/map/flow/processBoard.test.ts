@@ -409,6 +409,25 @@ describe('what makes a page work', () => {
     expect(cardsOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Pay'))).join()).toMatch(/B \| Server · handler\.ts \| \d functions/)
   })
 
+  it('leaves out what a cloud function does for its other actions, also when another one calls the same function', () => {
+    const file = 'amplify/data/handler.ts'
+    const worker = 'amplify/mover/handler.ts'
+    const moveBike = uses('calls', 'moveBike', 'lib/moveBike.ts')
+    const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }
+    const graph = graphWith([
+      ...shopCode().slice(0, 1),
+      codeNode('components/Panel.tsx', 'Panel'),
+      codeNode('components/Panel.tsx', 'move', [{ ...uses('requests', 'moveBike', 'lib/moveBike.ts'), text: 'move' }], inPanel),
+      codeNode('components/Panel.tsx', 'remove', [{ ...uses('requests', 'handler', file), text: 'remove' }], inPanel),
+      codeNode('components/Panel.tsx', 'plan', [{ ...uses('starts', 'handler', worker), text: 'moves' }], inPanel),
+      codeNode(file, 'handler', [moveBike]),
+      codeNode(worker, 'handler', [moveBike]),
+      codeNode('lib/moveBike.ts', 'moveBike')
+    ])
+    expect(cardsOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Remove'))).slice(1)).toEqual(['Remove | Screen · Panel.tsx', 'Data | Server · handler.ts'])
+    expect(codeIndex(graph).uses.get(`fn:${worker}::handler:0`)?.map(({ to }) => to)).toEqual(['fn:lib/moveBike.ts::moveBike:0'])
+  })
+
   it('shows what an endpoint in pages/api does, and names it by its address', () => {
     const file = 'pages/api/bikes/index.ts'
     const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }
