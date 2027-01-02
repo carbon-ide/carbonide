@@ -26,7 +26,7 @@ Then write here where Carbonide is slower, which step takes the time, and what w
 
 For a first try, use `npm run perf:editors -- --sizes small --repeats 1`. `--editors carbonide,zed` measures only these two.
 
-Everything is in `~/Library/Caches/carbonide-compare`. The tables and every single time are in `results`, with a picture of the screen for each start that missed a step. The profiles there can hold the account that you signed in with, so delete the folder when you are done.
+Everything is in `~/Library/Caches/carbonide-compare`. The tables and every single time are in `results`, with a picture of the screen for each start that missed a step. The profiles there can hold the account that you signed in with, so delete the folder when you are done. Also turn both permissions of Terminal off again under System Settings > Privacy & Security, unless you need them for something else, because every program that runs in Terminal can use them.
 
 ## What is measured
 
