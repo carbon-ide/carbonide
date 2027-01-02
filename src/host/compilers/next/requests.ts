@@ -343,22 +343,25 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       /** Calls inside the case that only run for other actions. They say nothing about this one. */
       const skipped = new Set<ts.Node>()
       const isUnclear = isOtherSubject(all, action)
+      /** Whether code with these actions also runs for this one. */
+      const isForAction = (actions: readonly string[] | null | undefined): boolean => isUnclear || !actions || actions.includes(action)
       let hasCase = false
       /** Whether the case sends a command or uses a model itself, next to what it calls. */
       let worksHere = false
       const addCalls = (node: ts.Node): void => {
         // A helper that gets its table from the case uses the model for the handler.
         const end = node.getSourceFile().getLineAndCharacterOfPosition(node.end).line + 1
-        worksHere ||= modelUses.some(({ from, line }) => from === handler.id && line >= lineOf(node) && line <= end)
+        worksHere ||= modelUses.some(
+          ({ from, line, actions }) => from === handler.id && line >= lineOf(node) && line <= end && isForAction(actions)
+        )
         visit(node, (child) => {
           if (ts.isCallExpression(child)) {
-            const actions = actionsAt(child)
-            const isOther = !isUnclear && actions !== null && !actions.includes(action)
-            ;(isOther ? skipped : own).add(child)
+            ;(isForAction(actionsAt(child)) ? own : skipped).add(child)
           }
-          worksHere ||= ts.isNewExpression(child)
+          const isWork = ts.isNewExpression(child)
             ? /Command$/.test(calledName(child.expression) ?? '')
             : ts.isPropertyAccessExpression(child) && ts.isPropertyAccessExpression(child.expression) && child.expression.name.text === 'models'
+          worksHere ||= isWork && isForAction(actionsAt(child))
         })
       }
       visit(all, (node) => {

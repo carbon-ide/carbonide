@@ -311,6 +311,14 @@ describe('cloud functions and queues of AWS Amplify', () => {
     const isAdd = "if (event.action === 'addRide')"
     expect(waysWith(`${isAdd} {`, 'await insertRide(event.ride)', '} else {', 'await replaceRide(event.ride)', '}')).toEqual(ways)
     expect(waysWith(`${isAdd} return insertRide(event.ride)`, 'await replaceRide(event.ride)')).toEqual(ways)
+    // What the handler does itself for one action is no step of the other one.
+    for (const work of ['client.models.Notification.create(event.ride)', 'client.send(new PutCommand(event.ride))']) {
+      expect(waysWith('await replaceRide(event.ride)', `${isAdd} await ${work}`)).toEqual([
+        `add requests addRide -> ${file} handler`,
+        `add requests addRide -> ${file} replaceRide`,
+        `save requests saveRide -> ${file} replaceRide`
+      ])
+    }
   })
 
   it('takes no `if` about something else for the action when the action has another name', () => {
