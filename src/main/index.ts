@@ -15,6 +15,7 @@ import {
   shouldQuitOnAllWindowsClosed
 } from '../shared/shell'
 import { HOST_TAG, processTree } from '../host/process-tree'
+import sample from '../shared/sample.json'
 import { FRAME_SCHEME } from '../shared/visual'
 import { AGENTS_DIR } from '../host/agent-folder'
 import { agentsFolder, createAgents } from './agents'
@@ -381,7 +382,7 @@ void ready.then(() => {
   const newProjects = createNewProjects({
     userDataDir,
     home: app.getPath('home'),
-    samplePath: join(app.getAppPath(), 'fixtures/bike-depot')
+    samplePath: join(app.getAppPath(), sample.folder)
   })
   cancelNewProject = newProjects.cancel
   const context: IpcContext = {

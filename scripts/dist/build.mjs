@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'electron-builder'
-import { builderConfig, ICONS_FOLDER, RELEASE_FOLDER, SIGNING, willSign } from './config.mjs'
+import { builderConfig, ICONS_FOLDER, RELEASE_FOLDER, SAMPLE_FOLDER, SIGNING, willSign } from './config.mjs'
 import { agentProblems, fileProblems, largestParts, machineProblems, packageFolders, readApp } from './contents.mjs'
 import { drawIcons } from './icons.mjs'
 import { noticesFor, packageInApp, packageOnDisk } from './notices.mjs'
@@ -31,7 +31,7 @@ function finishApp({ appOutDir, packager }) {
   const resources = packager.getResourcesDir(appOutDir)
   const files = readApp(appOutDir, resources)
   const bundled = bundledPackages()
-  const needed = ['package.json', 'out/main/index.js', 'out/preload/index.js', 'out/renderer/index.html', 'resources/icon.png', ...filesIn('fixtures/mini-next')]
+  const needed = ['package.json', 'out/main/index.js', 'out/preload/index.js', 'out/renderer/index.html', 'resources/icon.png', ...filesIn(SAMPLE_FOLDER)]
   const problems = [
     ...agentProblems(files, bundled),
     ...machineProblems(files, { platform: process.platform, arch: process.arch }),

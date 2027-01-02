@@ -13,8 +13,6 @@ import {
 import { readProgress, runGit } from './git'
 import { readSettings, updateSettings } from './persist'
 
-/** The name of the copy of the sample project. */
-const SAMPLE_NAME = 'bike-depot'
 const MAX_TRIES = 1000
 /** Each wait is longer than the last one, about 5 seconds in all. */
 const RENAME_TRIES = 10
@@ -175,7 +173,7 @@ export function createNewProjects({
 }: {
   userDataDir: string
   home: string
-  /** The app's own copy of the sample project. */
+  /** The app's own copy of the sample project. The copy for the user gets the same name. */
   samplePath: string
   /** Added to the environment of Git, for tests. */
   gitEnv?: NodeJS.ProcessEnv
@@ -272,7 +270,7 @@ export function createNewProjects({
     },
     sample: () =>
       make(
-        () => freeFolder(parent(), SAMPLE_NAME),
+        () => freeFolder(parent(), basename(samplePath)),
         (folder) => copyFiles(samplePath, folder)
       ),
     cancel: async () => {
