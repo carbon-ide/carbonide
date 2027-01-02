@@ -128,6 +128,17 @@ describe('the models of AWS Amplify', () => {
       ).toEqual(['changes Bike for save', 'reads Bike for load, save', 'reads Ride for last, ride'])
     })
 
+    it.each([
+      ['try { return getItem(table.bikes, event.id) } catch { return null }', 'ride'],
+      ['try { await getItem(table.bikes, event.id) } finally { return null }', 'ride'],
+      ['if (event.id) { return getItem(table.bikes, event.id) } else { throw new Error() }', 'ride'],
+      ['try { return getItem(table.bikes, event.id) } catch { console.error(event) }', 'bike, ride'],
+      ['if (event.id) { return getItem(table.bikes, event.id) }', 'bike, ride']
+    ])('know whether a case goes on after `%s`', (code, actions) => {
+      const ride = "    case 'ride': return putItem(table.rides, event.ride)"
+      expect(inHandler('  switch (event.action) {', `    case 'bike': ${code}`, ride, '  }')).toEqual([`changes Ride for ${actions}`, 'reads Bike for bike'])
+    })
+
     it('have no actions when it is not clear what the action is', () => {
       const ride = "    case 'ride': return getItem(table.rides, event.id)"
       expect(inHandler('  switch (event.size) {', ride, '  }')).toEqual(['reads Ride for all'])

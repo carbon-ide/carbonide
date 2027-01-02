@@ -129,9 +129,22 @@ function actionSubject(node: ts.Node): string | null {
   return subject && ACTION_NAMES.has(calledName(plain(subject)) ?? '') ? plain(subject).getText() : null
 }
 
-function leaves(statements: readonly ts.Statement[]): boolean {
-  const last = statements.at(-1)
-  return last !== undefined && (ts.isBlock(last) ? leaves(last.statements) : ts.isReturnStatement(last) || ts.isThrowStatement(last) || ts.isBreakOrContinueStatement(last))
+/** Whether the code never goes on after this statement. */
+function leaves(last: ts.Statement | undefined): boolean {
+  if (!last) {
+    return false
+  }
+  if (ts.isBlock(last)) {
+    return leaves(last.statements.at(-1))
+  }
+  if (ts.isIfStatement(last)) {
+    return leaves(last.thenStatement) && leaves(last.elseStatement)
+  }
+  if (ts.isTryStatement(last)) {
+    const { tryBlock, catchClause, finallyBlock } = last
+    return leaves(finallyBlock) || (leaves(tryBlock) && (!catchClause || leaves(catchClause.block)))
+  }
+  return ts.isReturnStatement(last) || ts.isThrowStatement(last) || ts.isBreakOrContinueStatement(last)
 }
 
 /** The actions that run a case, also those of the cases above that go on into it. Null when one of them is not clear. */
@@ -140,7 +153,7 @@ function actionsOfCase(clause: ts.CaseClause): string[] | null {
   const found: string[] = []
   for (let at = clauses.indexOf(clause); at >= 0; at -= 1) {
     const own = clauses[at]!
-    if (own !== clause && leaves(own.statements)) {
+    if (own !== clause && leaves(own.statements.at(-1))) {
       break
     }
     if (!ts.isCaseClause(own) || !ts.isStringLiteralLike(own.expression)) {
