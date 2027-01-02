@@ -52,6 +52,13 @@ describe('requests to endpoints', () => {
     ])
   })
 
+  it('prefers a fixed name also with a query behind it', () => {
+    expect(calling('await fetch(`/api/bikes/new${query}`)', 'await fetch(`/api/bikes/${id}${query}`)')).toEqual([
+      'call requests GET /api/bikes/[id] -> app/api/bikes/[id]/route.ts GET',
+      'call requests GET /api/bikes/new -> app/api/bikes/new/route.ts GET'
+    ])
+  })
+
   it('reads options that have a name', () => {
     expect(calling("const init = { method: 'POST', body: query }", "await fetch('/api/bikes', init)")).toEqual([
       'call requests POST /api/bikes -> app/api/bikes/route.ts POST'
@@ -187,6 +194,29 @@ describe('cloud functions and queues of AWS Amplify', () => {
 
   it('finds the function for an action, and who takes the jobs of a queue', () => {
     expect(waysOf(graphOf(AMPLIFY))).toEqual(WAYS)
+  })
+
+  it('finds a queue whose address is in a constant of the file', () => {
+    const [first, second, third, fourth, fifth, sixth, seventh, , ...others] = AMPLIFY['amplify/functions/data/handler.ts']
+    const waysWith = (...above: string[]): string[] =>
+      waysOf(
+        graphOf({
+          ...AMPLIFY,
+          'amplify/functions/data/handler.ts': [...above, first!, second!, third!, fourth!, fifth!, sixth!, seventh!, ...others],
+          'amplify/backend.ts': [...AMPLIFY['amplify/backend.ts'], "backend.data.addEnvironment('OTHER_QUEUE_URL', others.queueUrl)"]
+        })
+      )
+    const url = 'const url = process.env.MOVE_QUEUE_URL'
+    expect(waysWith(url)).toEqual(WAYS)
+    // With two queues it is not clear which one is meant.
+    expect(waysWith(url, 'const other = process.env.OTHER_QUEUE_URL')).toEqual(WAYS.filter((way) => !way.includes('starts')))
+  })
+
+  it('asks the whole handler for a call that does not show its action, also when another one does', () => {
+    const asking = ['export async function save(bike) {', "  const input = { action: 'save', bike }", '  return invoke(input)', '}']
+    expect(waysOf(graphOf({ ...AMPLIFY, 'lib/data.ts': [...AMPLIFY['lib/data.ts'], ...asking] }))).toEqual(
+      [...WAYS, 'save requests handler -> amplify/functions/data/handler.ts handler'].sort()
+    )
   })
 
   it('leaves a job with a call that does not wait', () => {

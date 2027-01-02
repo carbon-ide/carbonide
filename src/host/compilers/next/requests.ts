@@ -143,8 +143,8 @@ function endpointOf(parts: TextPart[], endpoints: readonly Endpoint[]): Endpoint
     fits.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
     return fits[0] && fits[0].key !== fits[1]?.key ? fits[0].endpoint : null
   }
-  // What stands right behind a name, as in `/api/devices${query}`, is mostly a query.
-  return find(path) ?? (/[^/]\0$/.test(path) ? find(path.slice(0, -1)) : null)
+  // What stands right behind a name, as in `/api/devices${query}`, is mostly a query. With it, the name would only fit `[id]`.
+  return (/[^/]\0$/.test(path) ? find(path.slice(0, -1)) : null) ?? find(path)
 }
 
 /** The text of a property in an object that is written in the code. */
@@ -427,7 +427,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
           return
         }
         if (command === 'SendMessageCommand') {
-          const queue = meant(functionNodeAt(sender), queuesBySetting)
+          const queue = meant(functionNodeAt(sender), queuesBySetting) ?? meant(source, queuesBySetting)
           const worker = handlerOf(queue === null ? null : consumers.get(queue))
           // A queue asks for no action, so the text is the name of the handler.
           add(sender, 'starts', worker?.label ?? '', node, worker)
@@ -464,6 +464,8 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
         }
         // One function often sends the requests of all others, and each of those says what it wants.
         let isAsked = false
+        /** Calls that do not show what they want. */
+        const unnamed: Array<{ asking: CodeNode; call: ts.Node }> = []
         for (const asking of nodes) {
           if (!asking.file || !asking.code?.uses.some(({ to }) => to === sender.id)) {
             continue
@@ -474,11 +476,15 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
               if (action) {
                 isAsked = true
                 addAction(asking as CodeNode, action, call)
+              } else {
+                unnamed.push({ asking: asking as CodeNode, call })
               }
             }
           })
         }
-        if (!isAsked) {
+        if (isAsked) {
+          unnamed.forEach(({ asking, call }) => add(asking, kind, handler.label, call, handler))
+        } else {
           add(sender, kind, handler.label, node, handler)
         }
       })
