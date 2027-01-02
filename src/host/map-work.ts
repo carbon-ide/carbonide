@@ -3,7 +3,6 @@ import type { GraphCompiler, LoadOptions, LoadResult, ReuseMap } from './compile
 import { loadCompiledProject } from './compilers'
 import { createLoadMemory, type LoadMemory } from './compilers/memory'
 import type { LoadedMap } from './compilers/types'
-import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import type { LoadReport } from './load-log'
 import type { MapStore } from './map-store'
 import { canonicalRoot } from './project-teardown'
@@ -32,8 +31,6 @@ export type MapRest = {
   readParts: () => Promise<boolean>
   /** The parts of a page once all pages are read, or null. */
   parts: (page: string) => Promise<PageParts | null>
-  /** The hashes of the source text, or null when another map is shown by now. */
-  hashes: () => Promise<SourceHashes | null>
 }
 
 export type LoadedGraph = {
@@ -59,6 +56,8 @@ export type MapWork = {
 
 /** How often background work looks whether a load has ended. */
 const LOAD_CHECK_MS = 20
+/** How long the pages are read before other work gets a turn. */
+const READ_TURN_MS = 10
 
 export function createMapWork({ load, compilers, maps }: {
   load?: LoadMap
@@ -118,45 +117,18 @@ export function createMapWork({ load, compilers, maps }: {
   }
 
   function restOf(root: string, loaded: LoadedMap): MapRest {
-    const { changed } = loaded
     const self = {}
     const isShown = (): boolean => shown === self
     let parts = loaded.parts ?? null
     let reading: Promise<boolean> | null = null
-    let pending = loaded.hashes ? { hashes: loaded.hashes, hashNext: loaded.hashNext } : null
-    let hashed: SourceHashes | null = null
     /** Only until the map is shown or dropped. */
     let save = saveOf(root, loaded)
 
-    /** Hashes that are asked for before the background work is done are finished at once. */
-    function finishHashes(): void {
-      if (pending) {
-        hashed = pending.hashes()
-        pending = null
-      }
-    }
-
-    /** Hashes in short turns, so the source text is released even if nobody asks for a hash. */
-    function hashInBackground(): void {
-      const isNeeded = (): boolean => isShown() && pending !== null
-      inBackground(isNeeded, () => {
-        const turnEnd = performance.now() + HASH_TURN_MS
-        while (isNeeded()) {
-          if (!pending?.hashNext?.()) {
-            finishHashes()
-          } else if (performance.now() >= turnEnd) {
-            hashInBackground()
-            return
-          }
-        }
-      })
-    }
-
-    /** Reads the pages in short turns, as with the hashes, so the source text is released even if nobody asks for parts. */
+    /** Reads the pages in short turns, so the source text is released even if nobody asks for parts. */
     function readInBackground(): Promise<boolean> {
       return new Promise((resolve) => {
         function takeTurn(): void {
-          const turnEnd = performance.now() + HASH_TURN_MS
+          const turnEnd = performance.now() + READ_TURN_MS
           while (isShown()) {
             try {
               if (!parts?.readNext()) {
@@ -183,23 +155,12 @@ export function createMapWork({ load, compilers, maps }: {
         shown = self
         save?.()
         save = null
-        // The hashes of a saved map would parse all of the code, so they wait until someone asks.
-        if (pending && changed === undefined) {
-          hashInBackground()
-        }
       },
       drop() {
         save = null
       },
       readParts: () => (reading ??= readInBackground()),
-      parts: async (page) => (isShown() ? (parts?.of(page) ?? null) : null),
-      hashes: async () => {
-        if (!isShown()) {
-          return null
-        }
-        finishHashes()
-        return hashed
-      }
+      parts: async (page) => (isShown() ? (parts?.of(page) ?? null) : null)
     }
   }
 

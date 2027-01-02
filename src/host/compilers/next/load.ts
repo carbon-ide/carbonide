@@ -3,9 +3,8 @@ import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { isMissingError, probeContainedFile, readContainedFile } from '../../contained-file'
 import { inventory, isCode, isStyle } from '../../graph/discover'
-import { createSourceHasher, type SourceHashes } from '../../graph/sourceHash'
 import type { LoadReport } from '../../load-log'
-import { atOnce, inTurns, StoppedError, type Steps } from '../../turns'
+import { inTurns, StoppedError, type Steps } from '../../turns'
 import type { FilePrints, LoadOptions, LoadResult, PagePartsSource, ReuseMap } from '../types'
 import { assembleSteps } from './assemble'
 import { inspectNextProject } from './project'
@@ -37,15 +36,13 @@ export async function loadProject(
   }
   try {
     const read = await inTurns(readFiles(root, report), signal)
-    const { texts, unreadable, prints } = read
+    const { unreadable, prints } = read
     const saved = reuse?.(prints)
     if (saved) {
-      // The text is read again only if someone needs a hash, so it does not stay in memory.
-      const hashes = (): SourceHashes => createSourceHasher(saved.graph, atOnce(readFiles(root)).texts).hashes()
-      return saved.changed === 0 ? { ...saved, hashes, parts: partsOfSaved(root, prints) } : saved
+      return saved.changed === 0 ? { ...saved, parts: partsOfSaved(root, prints) } : saved
     }
     const assembled = await inTurns(assembleSteps(read, report, memory), signal)
-    return { ok: true, ...assembled, unreadable, files: prints, ...createSourceHasher(assembled.graph, texts) }
+    return { ok: true, ...assembled, unreadable, files: prints }
   } catch (error) {
     if (error instanceof StoppedError) {
       return { ok: false, error: error.message, isStopped: true }
@@ -117,7 +114,7 @@ function* readFiles(root: string, report: LoadReport = () => undefined): Steps<R
       if (read.status === 'missing') {
         continue
       }
-      // An oversized stylesheet or MDX file stays in the graph without a doc or a source hash.
+      // An oversized stylesheet or MDX file stays in the graph without a doc.
       files.push(path)
       if (read.status === 'unreadable') {
         unreadable.add(path)

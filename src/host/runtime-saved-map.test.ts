@@ -102,12 +102,35 @@ const write = (path: string, text: string): void => writeFileSync(join(root, pat
 const has = (snapshot: GraphSnapshot | undefined, id: string): boolean =>
   snapshot?.graph.nodes.some((node) => node.id === id) ?? false
 
+describe('a full read', () => {
+  it('parses each file once and hashes none afterwards, also after a save', async () => {
+    const { host, graphs, ask } = await open()
+    /** Waits until the work after the map is done, and gives the files that were parsed since the last time. */
+    const parsedFiles = async (): Promise<string[]> => {
+      await ask({ id: 'parts', type: 'graph.parts', page: 'route:/' })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const paths = parsed.mock.calls.map(([path]) => path)
+      parsed.mockClear()
+      return paths
+    }
+    // Hashing a file would parse it again.
+    const first = await parsedFiles()
+    expect(first).toContain('app/page.tsx')
+    expect(first).toHaveLength(new Set(first).size)
+
+    write('lib/db.ts', 'export function changed() {}\n')
+    host.notifyChanged(root, ['lib/db.ts'])
+    await vi.waitFor(() => expect(graphs).toHaveLength(2), 15_000)
+    expect(await parsedFiles()).toEqual(['lib/db.ts'])
+  })
+})
+
 describe('an unchanged project', () => {
   it('opens with the same map as a full read, without parsing the code', async () => {
     const first = await openFirst()
     // A checkout can change the date of a file without changing its text.
     utimesSync(join(root, 'app/page.tsx'), new Date(0), new Date(0))
-    const { host, graphs, lines } = await open()
+    const { graphs, lines } = await open()
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(parsed).not.toHaveBeenCalled()
     expect(graphs).toHaveLength(1)
@@ -119,7 +142,6 @@ describe('an unchanged project', () => {
     expect(graphs[0]!.graph).toStrictEqual(full.graph)
     expect(graphs[0]!.graph).toStrictEqual(first.graph)
     expect(graphs[0]!.unreadable).toEqual(full.unreadable)
-    expect(await host.getSourceHashes()).toEqual(full.hashes?.())
   })
 
   it('brings its briefs as after a full read', async () => {

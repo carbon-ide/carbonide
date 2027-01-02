@@ -1,6 +1,5 @@
 import { MessageChannel, receiveMessageOnPort, type MessagePort } from 'node:worker_threads'
 import type { Graph, GraphEdge, GraphNode, PageParts } from '../shared/graph'
-import type { SourceHashes } from './graph/sourceHash'
 import type { LoadReport, LoadStep } from './load-log'
 import type { MapLoadResult, MapRest, MapWork } from './map-work'
 import { nextTurn } from './turns'
@@ -12,7 +11,7 @@ export type MapThreadData = { maps: { folder: string; version: string } | null }
 export type ToMapThread =
   | { type: 'load'; load: number; root: string; isReload: boolean }
   | { type: 'stop' | 'show' | 'drop'; load: number }
-  | { type: 'ask'; load: number; call: number; about: 'read' | 'hashes' }
+  | { type: 'ask'; load: number; call: number; about: 'read' }
   | { type: 'ask'; load: number; call: number; about: 'parts'; page: string }
   | { type: 'clear' }
   | { type: 'close' }
@@ -20,7 +19,7 @@ export type ToMapThread =
 type SentLoad = Omit<Extract<MapLoadResult, { ok: true }>, 'graph' | 'rest'> & { graph: SentGraph }
 
 /** The answer to a question. For `read`, it is whether the map is stale. */
-export type MapAnswer = PageParts | SourceHashes | boolean | null
+export type MapAnswer = PageParts | boolean | null
 
 export type FromMapThread =
   | { type: 'progress'; load: number; step: LoadStep; done: number; total: number }
@@ -120,10 +119,7 @@ export function serveMapWork(port: MessagePort, work: MapWork): void {
     if (!rest) {
       return null
     }
-    if (message.about === 'read') {
-      return rest.readParts()
-    }
-    return message.about === 'parts' ? rest.parts(message.page) : rest.hashes()
+    return message.about === 'read' ? rest.readParts() : rest.parts(message.page)
   }
 
   port.on('message', (message: ToMapThread) => {

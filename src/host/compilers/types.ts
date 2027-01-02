@@ -1,6 +1,5 @@
 import type { Graph, PageParts } from '../../shared/graph'
 import type { LoadReport } from '../load-log'
-import type { SourceHashes } from '../graph/sourceHash'
 import type { LoadMemory, Remembered } from './memory'
 
 export const DETECT_CODE = {
@@ -35,10 +34,6 @@ export type LoadedMap = {
   ok: true
   graph: Graph
   unreadable: string[]
-  /** Hashes the text this load read and releases it. It runs after the publish, so the graph never waits for it. */
-  hashes?: () => SourceHashes
-  /** Does a part of the work of `hashes`. Returns false when no part is left. */
-  hashNext?: () => boolean
   /**
    * Reads the parts of the pages after the publish. It holds the source text until all pages are read. For a saved map it
    * parses the code first, so there it waits until someone asks.

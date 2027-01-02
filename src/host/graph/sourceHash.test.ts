@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { groupSourceHash, sourceHash } from './sourceHash'
+import { groupSourceHash, hashSourceFile, sourceHash as hashAlone } from './sourceHash'
+
+/** The hash of a file, or of a symbol in it, as the briefs get it. */
+function sourceHash(path: string, source: string): string
+function sourceHash(path: string, source: string, symbol: string): string | null
+function sourceHash(path: string, source: string, symbol?: string): string | null {
+  const { file, symbols } = hashSourceFile(path, source)
+  return symbol === undefined ? file : (symbols.get(symbol) ?? null)
+}
 
 const greet = [
   'export function greet(name: string) {',
@@ -10,6 +18,30 @@ const greet = [
   '  return name;',
   '}'
 ].join('\n')
+
+describe('hashSourceFile', () => {
+  it('gives the same hashes as sourceHash, for the file and each symbol in it', () => {
+    const source = [
+      'export class Button { render() { return 1 } }',
+      'export function greet() { return 1 }',
+      'export function greet() { return 2 }'
+    ].join('\n')
+    const { file, symbols, broken } = hashSourceFile('lib/button.ts', source)
+    expect(file).toBe(hashAlone('lib/button.ts', source))
+    expect([...symbols.keys()].sort()).toEqual(['Button', 'Button.render', 'greet', 'greet#2'])
+    for (const [symbol, hash] of symbols) {
+      expect(hash, symbol).toBe(hashAlone('lib/button.ts', source, symbol))
+    }
+    expect(broken).toBe(false)
+  })
+
+  it('still hashes the symbols of a file that is too deep to hash', () => {
+    const source = `export function greet() { return 1 }\nexport const deep = ${Array(20000).fill('1').join(' + ')}\n`
+    const { file, symbols } = hashSourceFile('lib/deep.ts', source)
+    expect(file).toBeNull()
+    expect(symbols.get('greet')).toEqual(expect.any(String))
+  })
+})
 
 describe('sourceHash', () => {
   it('ignores reformatting, comment edits, and CRLF line endings', () => {

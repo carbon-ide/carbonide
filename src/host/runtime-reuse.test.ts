@@ -148,7 +148,7 @@ describe('a large project that is read again', () => {
 
   it('lets go of older maps while files keep changing faster than a read takes', async () => {
     const root = makeProject(1)
-    /** The hashes and the parts of each read, which hold its source text until they are done. */
+    /** The parts of each read, which hold its source text until they are done. */
     const kept: Array<WeakRef<object>> = []
     const { host, graphs } = start(root, {
       // No read is stopped, because background work can get its turn while a stopped read ends.
@@ -156,8 +156,8 @@ describe('a large project that is read again', () => {
       load: async (path, report, _reuse, options) => {
         await new Promise((resolve) => setTimeout(resolve, 100))
         const loaded = await loadProject(path, report, undefined, options)
-        if (loaded.ok && loaded.hashes && loaded.parts) {
-          kept.push(new WeakRef(loaded.hashes), new WeakRef(loaded.parts))
+        if (loaded.ok && loaded.parts) {
+          kept.push(new WeakRef(loaded.parts))
         }
         return loaded
       }
@@ -167,9 +167,9 @@ describe('a large project that is read again', () => {
     try {
       await vi.waitFor(() => expect(graphs.length).toBeGreaterThan(5), 10_000)
       heapUsed()
-      expect(kept.length).toBeGreaterThan(10)
-      // Two for the map on screen, and two for one that was just read.
-      expect(kept.filter((work) => work.deref()).length).toBeLessThanOrEqual(4)
+      expect(kept.length).toBeGreaterThan(5)
+      // One for the map on screen, and one for a map that was just read.
+      expect(kept.filter((work) => work.deref()).length).toBeLessThanOrEqual(2)
     } finally {
       clearInterval(saving)
     }
